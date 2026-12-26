@@ -1,6 +1,7 @@
 import hashlib
 import os
 import re
+import stat
 import sys
 from ipaddress import ip_address
 from pathlib import Path
@@ -20,6 +21,32 @@ def _key_store_dir() -> Path:
     return base / "ECO" / "keys"
 
 
+def _linked(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+def private_file(path: Path) -> Path:
+    """Reject redirects, special files and hard links before opening local state."""
+    if _linked(path):
+        raise ValueError("本地文件不可使用链接")
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return path
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("本地文件必须是独立的普通文件")
+    return path
+
+
+def key_directory(directory: Path) -> Path:
+    configured = _key_store_dir().expanduser()
+    root = configured.resolve()
+    data = directory.resolve()
+    if _linked(configured) or root.is_relative_to(data) or data.is_relative_to(root):
+        raise ValueError("数据目录与密钥目录必须相互独立")
+    return root
+
+
 def _dpapi(data: bytes, protect: bool) -> bytes:
     """Windows DPAPI (CurrentUser) via crypt32; only called on win32."""
     import ctypes
@@ -32,7 +59,8 @@ def _dpapi(data: bytes, protect: bool) -> bytes:
     blob_in = Blob(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char)))
     blob_out = Blob()
     func = ctypes.windll.crypt32.CryptProtectData if protect else ctypes.windll.crypt32.CryptUnprotectData
-    if not func(ctypes.byref(blob_in), None, None, None, None, 0, ctypes.byref(blob_out)):
+    # CRYPTPROTECT_UI_FORBIDDEN, current user scope. Never downgrade to plaintext.
+    if not func(ctypes.byref(blob_in), None, None, None, None, 1, ctypes.byref(blob_out)):
         raise OSError("DPAPI operation failed")
     try:
         return ctypes.string_at(blob_out.pbData, blob_out.cbData)
@@ -41,7 +69,7 @@ def _dpapi(data: bytes, protect: bool) -> bytes:
 
 
 def _read_key(path):
-    raw = path.read_bytes()
+    raw = private_file(path).read_bytes()
     return _dpapi(raw, False) if path.suffix == ".dpapi" else raw
 
 
@@ -65,7 +93,7 @@ class Vault:
 
     def __init__(self, directory: Path, *, slot=None, ciphertexts=(), migrate=True):
         directory = directory.resolve()
-        root = _key_store_dir().expanduser().resolve()
+        root = key_directory(directory)
         name = "credentials.key.dpapi" if sys.platform == "win32" else "credentials.key"
         sources = [directory / "credentials.key"]
         standalone = slot is None
@@ -83,15 +111,16 @@ class Vault:
         self.slot = slot
         folder = root / slot
         path = folder / name
-        if folder.resolve().is_relative_to(directory) or folder.is_symlink() or path.is_symlink():
-            raise ValueError("密钥必须保存在数据目录外的独立目录")
+        if _linked(folder) or folder.resolve().parent != root:
+            raise ValueError("密钥子目录不可使用链接")
+        private_file(path)
         key = _read_key(path) if path.exists() else None
         self._migrated = []
         for source in sources:
+            if _linked(source.parent) or _linked(source):
+                raise ValueError("旧密钥路径不可使用链接")
             if not source.exists():
                 continue
-            if source.is_symlink() or source.parent.is_symlink():
-                raise ValueError("旧密钥路径不可使用符号链接")
             previous = _read_key(source)
             if key is not None and key != previous:
                 raise RuntimeError("本地密钥冲突，已保留原文件")
@@ -119,7 +148,7 @@ class Vault:
     def finish_migration(self):
         # The database must durably reference the verified key before cleanup.
         for path, expected in self._migrated:
-            if path.exists() and _read_key(path) == expected:
+            if not _linked(path.parent) and path.exists() and _read_key(path) == expected:
                 path.unlink(missing_ok=True)
         self._migrated.clear()
 
@@ -140,7 +169,6 @@ def browser_allowed(host: str, origin: str | None, marker: str | None) -> bool:
         and marker == "1"
         and (origin is None or origin == f"http://{host}")
     )
-
 
 
 def is_loopback(client: tuple[str, int] | None) -> bool:

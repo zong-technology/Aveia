@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sqlite3
 from contextlib import aclosing, asynccontextmanager, suppress
 from pathlib import Path
 from uuid import uuid4
@@ -22,7 +23,7 @@ from .settings import (
     ChatInput, Personality, Privacy, Provider, ReminderAcknowledgement, ReminderAction,
     ReminderSettings, TaskReminderDetails, TaskStatus, TaskToolPermission, ToolDecision,
 )
-from .store import ProposalDecided, Store, data_directory
+from .store import ProposalDecided, ProposalExecutionFailed, Store, data_directory
 
 WEB = Path(__file__).with_name("web")
 
@@ -118,7 +119,7 @@ def create_app(directory=None, transport=None, reminder_interval=30):
         return {
             "version": VERSION, "status": "ready", "data_directory": str(store.directory),
             "active_conversations": len(core.active), "extensions": extensions(),
-            "audit": store.rows("SELECT event, created_at FROM audit ORDER BY id DESC LIMIT 20"),
+            "audit": store.rows("SELECT event, created_at, proposal_id FROM audit ORDER BY id DESC LIMIT 20"),
         }
 
     @app.get("/api/device/v1/display")
@@ -201,10 +202,16 @@ def create_app(directory=None, transport=None, reminder_interval=30):
             background=BackgroundTask(core.active.discard, conversation_id),
         )
 
+    @app.get("/api/conversations/{conversation_id}/task-proposals/{proposal_id}")
+    def task_proposal(conversation_id: str, proposal_id: str):
+        return store.task_proposal(conversation_id, proposal_id)
+
     @app.put("/api/conversations/{conversation_id}/task-proposals/{proposal_id}")
-    async def decide_task_proposal(conversation_id: str, proposal_id: str, payload: ToolDecision):
+    def decide_task_proposal(conversation_id: str, proposal_id: str, payload: ToolDecision):
         try:
             return store.decide_task_proposal(conversation_id, proposal_id, payload.action)
+        except (ProposalExecutionFailed, sqlite3.Error):
+            raise HTTPException(503, "未能核实审批结果，请刷新提议后重试") from None
         except ProposalDecided as conflict:
             return JSONResponse({"detail": "此待办提议已有决定", "proposal": conflict.proposal}, status_code=409)
 

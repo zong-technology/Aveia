@@ -6,8 +6,8 @@ from uuid import uuid4
 
 from pydantic import Field
 
+from .clock import now
 from .settings import Input
-from .store import now
 
 Kind = Literal["episode", "fact", "preference", "task", "system"]
 SENSITIVITY = re.compile(

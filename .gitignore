@@ -24,3 +24,8 @@ eco-background.log.*
 eco.instance.lock
 *.key
 *.pem
+*.key.dpapi
+.coverage
+.coverage.*
+htmlcov/
+.ruff_cache/

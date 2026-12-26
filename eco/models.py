@@ -10,6 +10,10 @@ class GatewayError(Exception):
     pass
 
 
+class GatewayTimeout(GatewayError):
+    pass
+
+
 class InvalidToolCall(GatewayError):
     pass
 
@@ -165,7 +169,7 @@ class OpenAICompatible:
                 raise GatewayError(f"模型接口 HTTP {code}，请检查模型是否支持工具调用，或重试普通对话") from None
             raise GatewayError(f"模型接口 HTTP {code}：{messages.get(code, '请检查供应商服务及模型参数')}") from None
         except (TimeoutError, httpx.TimeoutException):
-            raise GatewayError("模型请求超时，可调整请求超时后重试") from None
+            raise GatewayTimeout("模型请求超时，可调整请求超时后重试") from None
         except httpx.RequestError:
             raise GatewayError("无法连接模型供应商，请检查地址、网络和 TLS 配置") from None
         except (ValueError, TypeError, AttributeError, IndexError):

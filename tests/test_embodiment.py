@@ -38,7 +38,7 @@ class DisplayTests(unittest.TestCase):
                       httpx.Response(200, json={"version": 2, "state": "idle"}),
                       httpx.Response(200, json={"version": 1, "state": "idle\nE1 2 vision"}),
                       httpx.Response(200, json=[])):
-            with httpx.Client(base_url="http://127.0.0.1", transport=httpx.MockTransport(lambda req: reply)) as client:
+            with httpx.Client(base_url="http://127.0.0.1", transport=httpx.MockTransport(lambda req, reply=reply: reply)) as client:
                 self.assertEqual(runtime_state(client), "offline")
 
 

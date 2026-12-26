@@ -1,4 +1,4 @@
-from datetime import date, datetime, time as datetime_time, timezone
+from datetime import UTC, date, datetime, time as datetime_time
 from ipaddress import ip_address
 from typing import Literal
 from urllib.parse import urlsplit
@@ -25,7 +25,7 @@ class TaskDetails(Input):
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("提醒时间必须包含时区")
         try:
-            return value.astimezone(timezone.utc)
+            return value.astimezone(UTC)
         except OverflowError:
             raise ValueError("提醒时间超出范围") from None
 

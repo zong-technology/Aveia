@@ -18,13 +18,13 @@ CREATE_TASK_SPEC = {
 }
 
 
-def validate_task_call(call, model_key):
+def validate_task_call(call, credentials):
     if call.name != CREATE_TASK:
         raise InvalidToolCall("本轮只允许提议新增本机待办")
     try:
         details = TaskDetails.model_validate_json(call.arguments, strict=True)
     except (ValidationError, OverflowError):
         raise InvalidToolCall("待办提议的标题、日期或提醒时间无效，可重新提议或手动新建待办") from None
-    if len(model_key) >= 8 and (model_key in details.title or model_key in details.notes):
+    if any(secret and (secret in details.title or secret in details.notes) for secret in credentials):
         raise InvalidToolCall("待办提议包含模型凭证，已拦截")
     return details.model_dump(mode="json")

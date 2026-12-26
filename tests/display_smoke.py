@@ -45,7 +45,7 @@ def check_preview():
         for width in (950, 390):
             page = browser.new_page(viewport={"width": width, "height": 780}, reduced_motion="reduce")
             errors = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
             page.set_content(html.read_text(encoding="utf-8"))
             buttons = page.locator("nav button")
             assert buttons.count() == len(LABELS)

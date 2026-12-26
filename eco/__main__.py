@@ -2,6 +2,7 @@ import argparse
 import errno
 import logging
 import os
+import re
 import socket
 import sys
 import threading
@@ -13,6 +14,7 @@ import uvicorn
 from dotenv import load_dotenv
 
 from .api import create_app
+from .security import key_directory, private_file
 from .store import data_directory
 
 
@@ -26,9 +28,11 @@ class InstanceInUse(Exception):
 
 @contextmanager
 def instance_lock(directory):
+    key_directory(directory)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     # Keep the file in place so all launchers always lock the same file.
-    descriptor = os.open(directory / "eco.instance.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    descriptor = os.open(private_file(directory / "eco.instance.lock"),
+                         os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with os.fdopen(descriptor, "r+b") as lock:
         try:
             if os.name == "nt":
@@ -78,16 +82,33 @@ class DesktopServer(uvicorn.Server):
                 threading.Thread(target=webbrowser.open, args=(address,), daemon=True).start()
 
 
+class BackgroundFormatter(logging.Formatter):
+    """Only persist known lifecycle messages, never exceptions or request content."""
+
+    allowed = re.compile(
+        r"Uvicorn running on http://127\.0\.0\.1:[0-9]{1,5} \(Press CTRL\+C to quit\)"
+        r"|(?:Started|Finished) server process \[[0-9]+\]|Shutting down"
+        r"|(?:Waiting for application (?:startup|shutdown)|Application (?:startup|shutdown) complete)\."
+        r"|ECO_PORT must be an integer from 0 to 65535\."
+        r"|(?:ECO startup failed|chat processing failed|本机提醒调度遇到错误) \([A-Za-z]+Error\)"
+    )
+
+    def format(self, record):
+        message = record.getMessage()
+        if not self.allowed.fullmatch(message):
+            message = "诊断详情已隐藏"
+        return f"{self.formatTime(record)} {record.levelname} {message}"
+
+
 def run_server(directory, background, *, desktop=False, open_browser=False):
     options = {}
     if background:
-        logging.basicConfig(
-            handlers=[RotatingFileHandler(
-                directory / "eco-background.log", maxBytes=512 * 1024,
-                backupCount=2, encoding="utf-8",
-            )],
-            level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
-        )
+        path = directory / "eco-background.log"
+        for suffix in ("", ".1", ".2"):
+            private_file(directory / (path.name + suffix))
+        handler = RotatingFileHandler(path, maxBytes=512 * 1024, backupCount=2, encoding="utf-8")
+        handler.setFormatter(BackgroundFormatter())
+        logging.basicConfig(handlers=[handler], level=logging.INFO)
         logging.getLogger("httpx").setLevel(logging.WARNING)
         options["log_config"] = None
 

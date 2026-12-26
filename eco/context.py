@@ -10,7 +10,7 @@ CORE_RULES = (
 
 
 def estimate(content):
-    # ponytail: UTF-8 byte count plus framing is conservative; use provider tokenizers when supported.
+    # UTF-8 byte count plus framing is conservative; use provider tokenizers when supported.
     return len(content.encode("utf-8")) + 16
 
 

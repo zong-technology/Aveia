@@ -6,16 +6,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
+from .clock import now
 from .reminders import ReminderChanged, quiet_hours_active, reminder_window
-from .security import Vault
+from .security import Vault, key_directory, private_file
+from .settings import TaskDetails
 
 TASK_TOOL_SETTING = "task_tool_permission"
 TASK_TOOL_DISABLED = "待办提议权限已关闭，请在系统设置开启后再试"
 TASK_TOOL_CHANGED = "待办提议权限已变更，请重新授权该条消息"
 
 
-def now() -> str:
-    return datetime.now(UTC).isoformat(timespec="milliseconds")
+class ProposalExecutionFailed(Exception):
+    """A failed write or verification left the proposal pending."""
 
 
 def data_directory() -> Path:
@@ -37,9 +39,12 @@ class TaskToolPermissionDenied(PermissionError):
 
 class Store:
     def __init__(self, directory: Path):
+        key_directory(directory)
         self.directory = directory
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.database = directory / "eco.sqlite3"
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            private_file(directory / ("eco.sqlite3" + suffix))
         self.database.touch(mode=0o600, exist_ok=True)
         with self.connect() as connection:
             connection.execute("PRAGMA journal_mode=WAL")
@@ -110,8 +115,25 @@ class Store:
                 "WHERE completed_at IS NULL AND remind_at IS NOT NULL AND reminder_paused=0"
             )
             proposal_columns = {row["name"] for row in connection.execute("PRAGMA table_info(task_proposals)")}
-            if "revoked" not in proposal_columns:
-                connection.execute("ALTER TABLE task_proposals ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0")
+            for column, definition in {
+                "revoked": "INTEGER NOT NULL DEFAULT 0", "expired": "INTEGER NOT NULL DEFAULT 0",
+                "verified": "INTEGER NOT NULL DEFAULT 0", "permission_revision": "INTEGER",
+            }.items():
+                if column not in proposal_columns:
+                    connection.execute(f"ALTER TABLE task_proposals ADD COLUMN {column} {definition}")
+            if "permission_revision" not in proposal_columns:
+                policy = self._read_task_tool_permission(connection)
+                if policy["enabled"]:
+                    connection.execute(
+                        "UPDATE task_proposals SET permission_revision=? WHERE status='awaiting_approval'",
+                        (policy["revision"],),
+                    )
+            if "proposal_id" not in {row["name"] for row in connection.execute("PRAGMA table_info(audit)")}:
+                connection.execute("ALTER TABLE audit ADD COLUMN proposal_id TEXT")
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS pending_proposals ON task_proposals(message_id) "
+                "WHERE status='awaiting_approval'"
+            )
 
         self.vault.finish_migration()
 
@@ -197,10 +219,12 @@ class Store:
         if not context and items:
             by_id = {item["id"]: item for item in items}
             placeholders = ",".join("?" for _ in by_id)
-            for row in self.rows(
-                f"SELECT * FROM task_proposals WHERE message_id IN ({placeholders})", tuple(by_id),
-            ):
-                by_id[row["message_id"]]["task_proposal"] = self._task_proposal_view(row)
+            with self.connect() as connection:
+                self._expire_proposals(connection, now())
+                for row in connection.execute(
+                    f"SELECT * FROM task_proposals WHERE message_id IN ({placeholders})", tuple(by_id),
+                ):
+                    by_id[row["message_id"]]["task_proposal"] = self._task_proposal_view(row)
         return items
 
     def append_message(self, conversation_id, role, content, status="complete"):
@@ -265,9 +289,34 @@ class Store:
     def _pending_proposal_count(connection):
         return connection.execute("SELECT count(*) FROM task_proposals WHERE status='awaiting_approval'").fetchone()[0]
 
+    @staticmethod
+    def _proposal_audit(connection, event, proposal_id, timestamp):
+        connection.execute(
+            "INSERT INTO audit(event, proposal_id, created_at) VALUES (?, ?, ?)",
+            (event, proposal_id, timestamp),
+        )
+
+    def _expire_proposals(self, connection, timestamp):
+        # Use the original message time even after upgrade or restart. Recheck
+        # pending status under the write lock in case a concurrent decision won.
+        due = """SELECT p.id FROM task_proposals p JOIN messages m ON m.id=p.message_id
+                 WHERE p.status='awaiting_approval'
+                 AND COALESCE(julianday(m.created_at), 0) <= julianday(?) - 1"""
+        if connection.execute(due, (timestamp,)).fetchone() is None:
+            return
+        expired = connection.execute(
+            f"""UPDATE task_proposals SET status='cancelled', expired=1, decided_at=?
+                WHERE status='awaiting_approval' AND id IN ({due}) RETURNING id""",
+            (timestamp, timestamp),
+        ).fetchall()
+        for row in expired:
+            self._proposal_audit(connection, "tool.task_expired", row["id"], timestamp)
+
     def task_tool_permission(self):
         with self.connect() as connection:
-            connection.execute("BEGIN")
+            self._expire_proposals(connection, now())
+            if not connection.in_transaction:
+                connection.execute("BEGIN")
             policy = self._read_task_tool_permission(connection)
             return {"enabled": policy["enabled"], "pending_count": self._pending_proposal_count(connection)}
 
@@ -281,12 +330,14 @@ class Store:
             connection.execute("BEGIN IMMEDIATE")
             policy = self._read_task_tool_permission(connection)
             timestamp = now()
+            self._expire_proposals(connection, timestamp)
             if policy["enabled"] != enabled:
                 self._write_setting(connection, TASK_TOOL_SETTING, {"enabled": enabled, "revision": policy["revision"] + 1})
                 event = "tool.task_permission_enabled" if enabled else "tool.task_permission_disabled"
                 connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)", (event, timestamp))
             revoked_count = 0
-            if not enabled:
+            if not enabled or not policy["enabled"]:
+                # Also invalidate orphaned pre-permission proposals on first enable.
                 revoked_count = connection.execute("""
                     UPDATE task_proposals SET status='cancelled', revoked=1, decided_at=?
                     WHERE status='awaiting_approval'
@@ -300,6 +351,7 @@ class Store:
     def _task_proposal_view(row):
         return {
             "id": row["id"], "status": row["status"], "details": json.loads(row["details"]),
+            "expired": bool(row["expired"]), "verified": bool(row["verified"]),
             "task_id": row["task_id"], "decided_at": row["decided_at"], "revoked": bool(row["revoked"]),
         }
 
@@ -313,43 +365,83 @@ class Store:
             timestamp = now()
             message_id = self._append_message(connection, conversation_id, "assistant", "", "complete", timestamp)
             connection.execute(
-                """INSERT INTO task_proposals(id, message_id, details, status)
-                   VALUES (?, ?, ?, 'awaiting_approval')""",
-                (proposal_id, message_id, json.dumps(details, ensure_ascii=False)),
+                """INSERT INTO task_proposals(id, message_id, details, permission_revision, status)
+                   VALUES (?, ?, ?, ?, 'awaiting_approval')""",
+                (proposal_id, message_id, json.dumps(details, ensure_ascii=False), revision),
             )
-            connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)", ("tool.task_proposed", timestamp))
+            self._proposal_audit(connection, "tool.task_proposed", proposal_id, timestamp)
         return proposal_id
+
+    @staticmethod
+    def _owned_proposal(connection, conversation_id, proposal_id):
+        row = connection.execute(
+            """SELECT p.* FROM task_proposals p JOIN messages m ON m.id=p.message_id
+               WHERE p.id=? AND m.conversation_id=? AND m.role='assistant' AND m.status='complete'""",
+            (proposal_id, conversation_id),
+        ).fetchone()
+        if row is None:
+            raise LookupError("待办提议不存在")
+        return row
+
+    def task_proposal(self, conversation_id, proposal_id):
+        with self.connect() as connection:
+            self._expire_proposals(connection, now())
+            return self._task_proposal_view(self._owned_proposal(connection, conversation_id, proposal_id))
+
+    def _execute_proposal(self, connection, row, timestamp):
+        # Validate the saved shape again. Model proposals cannot add recurring reminders.
+        details = TaskDetails.model_validate_json(row["details"], strict=True).model_dump(mode="json")
+        if details != json.loads(row["details"]):
+            raise ProposalExecutionFailed
+        task_id = self._insert_task(connection, details, timestamp)["id"]
+        expected = {**details, "completed_at": None, "reminder_repeat": None, "reminder_timezone": None,
+                    "reminder_paused": 0, "created_at": timestamp, "updated_at": timestamp}
+        # RETURNING is evaluated before AFTER triggers. Read the actual stored row.
+        saved = self._get_task(connection, task_id)
+        if any(saved[field] != value for field, value in expected.items()):
+            raise ProposalExecutionFailed
+        return task_id
 
     def decide_task_proposal(self, conversation_id, proposal_id, action):
         target = {"approve": "succeeded", "reject": "cancelled"}[action]
         with self.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute(
-                """SELECT p.* FROM task_proposals p JOIN messages m ON m.id=p.message_id
-                   WHERE p.id=? AND m.conversation_id=?""",
-                (proposal_id, conversation_id),
-            ).fetchone()
-            if row is None:
-                raise LookupError("待办提议不存在")
+            timestamp = now()
+            self._expire_proposals(connection, timestamp)
+            row = self._owned_proposal(connection, conversation_id, proposal_id)
             proposal = self._task_proposal_view(row)
             if proposal["status"] == target:
                 return proposal
-            if proposal["status"] != "awaiting_approval":
-                raise ProposalDecided(proposal)
-
-            timestamp = now()
-            task_id = None
-            if target == "succeeded":
-                if not self._read_task_tool_permission(connection)["enabled"]:
-                    raise TaskToolPermissionDenied(TASK_TOOL_DISABLED)
-                task_id = self._insert_task(connection, proposal["details"], timestamp)["id"]
-            connection.execute(
-                "UPDATE task_proposals SET status=?, task_id=?, decided_at=? WHERE id=?",
-                (target, task_id, timestamp, proposal_id),
-            )
-            event = "tool.task_created" if task_id else "tool.task_rejected"
-            connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)", (event, timestamp))
-            return {**proposal, "status": target, "task_id": task_id, "decided_at": timestamp}
+            if proposal["status"] == "awaiting_approval":
+                task_id = None
+                if target == "succeeded":
+                    policy = self._read_task_tool_permission(connection)
+                    if not policy["enabled"]:
+                        raise TaskToolPermissionDenied(TASK_TOOL_DISABLED)
+                    if row["permission_revision"] != policy["revision"] or row["revoked"] or row["expired"]:
+                        raise TaskToolPermissionDenied(TASK_TOOL_CHANGED)
+                connection.execute("SAVEPOINT decision")
+                try:
+                    if target == "succeeded":
+                        task_id = self._execute_proposal(connection, row, timestamp)
+                    connection.execute(
+                        "UPDATE task_proposals SET status=?, task_id=?, decided_at=?, verified=? WHERE id=?",
+                        (target, task_id, timestamp, bool(task_id), proposal_id),
+                    )
+                    event = "tool.task_created" if task_id else "tool.task_rejected"
+                    self._proposal_audit(connection, event, proposal_id, timestamp)
+                    result = self._task_proposal_view(self._owned_proposal(connection, conversation_id, proposal_id))
+                    if result != {**proposal, "status": target, "task_id": task_id,
+                                  "decided_at": timestamp, "verified": bool(task_id)}:
+                        raise ProposalExecutionFailed
+                    return result
+                except (ProposalExecutionFailed, sqlite3.Error, LookupError, ValueError):
+                    connection.execute("ROLLBACK TO decision")
+                    self._proposal_audit(connection, "tool.decision_failed", proposal_id, timestamp)
+        # Raise only after the expiration or failure audit has committed.
+        if proposal["status"] == "awaiting_approval":
+            raise ProposalExecutionFailed
+        raise ProposalDecided(proposal)
 
     def update_task(self, task_id, details):
         with self.connect() as connection:

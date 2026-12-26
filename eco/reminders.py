@@ -1,7 +1,9 @@
 import asyncio
 import logging
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, time, timedelta
 from zoneinfo import ZoneInfo
+
+from .clock import utc_now
 
 log = logging.getLogger(__name__)
 REPEAT_DAYS = {"daily": 1, "weekly": 7}
@@ -48,7 +50,7 @@ def quiet_hours_active(settings, current_time: time | None = None) -> bool:
         return False
     start = time.fromisoformat(settings["quiet_start"]).replace(tzinfo=None)
     end = time.fromisoformat(settings["quiet_end"]).replace(tzinfo=None)
-    current = current_time or datetime.now().astimezone().time()
+    current = current_time or utc_now().astimezone().time()
     if start == end:
         return True
     if start < end:
@@ -89,6 +91,6 @@ async def run_reminder_scheduler(store, hub, interval: float = 30):
             if hub.has_subscribers:
                 for reminder in store.claim_due_notifications():
                     hub.publish(reminder)
-        except Exception:
-            log.exception("本机提醒调度遇到错误")
+        except Exception as error:
+            log.error("本机提醒调度遇到错误 (%s)", type(error).__name__)
         await asyncio.sleep(interval)

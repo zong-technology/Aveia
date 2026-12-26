@@ -1,4 +1,3 @@
-import asyncio
 import json
 import logging
 from contextlib import aclosing
@@ -6,7 +5,7 @@ from dataclasses import dataclass
 
 from .context import build_context, estimate
 from .memory import DIRECT, MemoryConflict, MemoryEngine, candidate, is_sensitive
-from .models import GatewayError, InvalidToolCall, OpenAICompatible
+from .models import GatewayError, GatewayTimeout, InvalidToolCall, OpenAICompatible
 from .settings import Personality, Privacy
 from .store import TASK_TOOL_CHANGED, TASK_TOOL_DISABLED, TaskToolPermissionDenied
 from .tools import CREATE_TASK_SPEC, validate_task_call
@@ -163,7 +162,9 @@ class Core:
                     if event.usage is not None:
                         usage = event.usage
                     if event.call is not None:
-                        proposal = validate_task_call(event.call, turn.key)
+                        if not proposes_task or proposal is not None:
+                            raise InvalidToolCall("仅允许本轮授权的一条待办提议")
+                        proposal = validate_task_call(event.call, self.store.provider_credentials() | {turn.key})
                     if event.text:
                         characters += len(event.text)
                         if characters > 150_000:
@@ -181,11 +182,13 @@ class Core:
             else:
                 proposal_id = self.store.propose_task(turn.conversation_id, proposal, turn.task_tool_revision)
             status = "complete"
-        except asyncio.CancelledError:
-            raise
         except (InvalidToolCall, TaskToolPermissionDenied) as failure:
             status, error = "failed", str(failure)
             self.store.audit("tool.proposal_blocked")
+        except GatewayTimeout as failure:
+            status, error = "failed", str(failure)
+            if proposes_task:
+                self.store.audit("tool.proposal_timeout")
         except GatewayError as failure:
             status, error = "failed", str(failure)
         except Exception as failure:
@@ -193,6 +196,8 @@ class Core:
             logger.error("chat processing failed (%s)", type(failure).__name__)
         finally:
             try:
+                if proposes_task and status == "stopped":
+                    self.store.audit("tool.proposal_stopped")
                 if proposal_id is None:
                     text = "".join(chunks) if not proposes_task or status == "complete" else ""
                     if text or status == "failed":

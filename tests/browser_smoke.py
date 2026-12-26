@@ -315,8 +315,14 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
     expect(open_tasks).to_contain_text("没有待完成的事项")
     page.reload(wait_until="networkidle")
     expect(proposal).to_contain_text("检查已完成的事项")
+    def lose_receipt(route):
+        assert route.request.method == "PUT"
+        assert route.fetch().ok  # Commit succeeded. Only the response is lost.
+        route.fulfill(status=503, json={"detail": "synthetic lost response"})
+
+    page.route("**/task-proposals/*", lose_receipt, times=1)
     proposal.get_by_role("button", name="确认创建").click()
-    expect(proposal).to_contain_text("已创建待办")
+    expect(proposal).to_contain_text("已创建待办，写入时已核对")
     opt_in.check()
     send("请提议一条回顾阅读进度的待办。")
     expect(proposal).to_contain_text("回顾阅读进度")

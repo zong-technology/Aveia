@@ -332,7 +332,7 @@ function scrollBottom() { scroll.scrollTop = scroll.scrollHeight; }
 function taskProposalCard(proposal, conversation) {
   const node = element("section", undefined, "task-proposal");
   const descriptions = {
-    awaiting_approval:"等待确认。确认后会创建这条本机待办。",
+    awaiting_approval:"等待确认。提议在 24 小时内有效。确认后会创建这条本机待办。",
     succeeded:"已创建待办",
     cancelled:"已拒绝提议",
   };
@@ -345,7 +345,11 @@ function taskProposalCard(proposal, conversation) {
   for (const [label, value] of [["标题", title], ["备注", notes || "无"], ["截止日期", due_on || "未设置"], ["提醒时间", reminder]]) {
     details.append(element("dt", label), element("dd", value));
   }
-  node.append(heading, details, element("div", proposal.revoked ? "已撤销提议" : descriptions[proposal.status]));
+  let status = descriptions[proposal.status];
+  if (proposal.expired) status = "提议已过期，请重新提议。";
+  else if (proposal.revoked) status = "已撤销提议";
+  else if (proposal.verified) status = "已创建待办，写入时已核对。";
+  node.append(heading, details, element("div", status));
   if (proposal.status !== "awaiting_approval") return node;
 
   const actions = element("div", undefined, "record-actions");
@@ -355,14 +359,21 @@ function taskProposalCard(proposal, conversation) {
     if (message) message.task_proposal = next;
     document.getElementById(heading.id)?.closest(".task-proposal")?.replaceWith(taskProposalCard(next, conversation));
   }
+  const path = `conversations/${conversation}/task-proposals/${proposal.id}`;
   async function decide(action) {
     actions.inert = true;
     try {
-      const next = await api(`conversations/${conversation}/task-proposals/${proposal.id}`, "PUT", {action});
+      const next = await api(path, "PUT", {action});
       replace(next);
-      notice(descriptions[next.status] + "。");
+      notice(next.expired ? "提议已过期。" : next.revoked ? "已撤销提议。" : descriptions[next.status] + "。");
     } catch (error) {
       if (error.status === 409 && error.payload.proposal) replace(error.payload.proposal);
+      else if (!error.status || error.status >= 500) {
+        // A lost response may follow a successful commit. Never resubmit automatically.
+        const receipt = await api(path);
+        replace(receipt);
+        if (receipt.status !== "awaiting_approval") return;
+      }
       throw error;
     } finally {
       actions.inert = false;
@@ -994,7 +1005,9 @@ function renderAudit(audit) {
     "tool.task_proposed":"收到待办提议", "tool.task_created":"确认并创建待办",
     "tool.task_rejected":"拒绝待办提议", "tool.proposal_blocked":"拦截无效工具提议",
     "tool.task_permission_enabled":"开启待办提议权限", "tool.task_permission_disabled":"关闭待办提议权限",
-    "tool.task_proposals_revoked":"撤销待审批提议",
+    "tool.task_proposals_revoked":"撤销待审批提议", "tool.task_expired":"待办提议过期",
+    "tool.decision_failed":"待办审批失败", "tool.proposal_timeout":"待办提议请求超时",
+    "tool.proposal_stopped":"待办提议请求停止",
   };
   records("#audit", audit.map((item) =>
     element("li", new Date(item.created_at).toLocaleString() + " · " + (names[item.event] || item.event))), "还没有操作记录。");

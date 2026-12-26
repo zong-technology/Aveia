@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sqlite3
 import tempfile
@@ -17,7 +18,7 @@ from pydantic import ValidationError
 from eco.api import create_app
 from eco.context import build_context, estimate
 from eco.integrations import Call, DeskBoxAdapter, TaskEvent, TaskRequest, TaskSnapshot
-from eco.settings import Personality
+from eco.settings import ChatInput, Personality
 
 TASK_PERMISSION = "/api/tools/task-proposals/permission"
 
@@ -110,6 +111,113 @@ class AppTests(unittest.TestCase):
 
     def set_task_permission(self, enabled, client=None):
         return (client or self.client).put(TASK_PERMISSION, json={"enabled": enabled}).raise_for_status().json()
+
+    def proposed(self):
+        self.configure()
+        self.set_task_permission(True)
+        self.tool_calls = [self.task_call({"title": "合成审批标题", "notes": "本地测试备注"})]
+        conversation = self.conversation()
+        events = self.turn(conversation, text="请提议待办", propose_task=True)
+        proposal_id = events[-2]["proposal_id"]
+        return f"/api/conversations/{conversation}/task-proposals/{proposal_id}"
+
+    def test_failed_readback_and_failed_audit_roll_back_before_retry(self):
+        path = self.proposed()
+        store = self.client.app.state.core.store
+        for trigger in (
+            "AFTER INSERT ON tasks BEGIN UPDATE tasks SET notes='changed' WHERE id=NEW.id; END",
+            "AFTER INSERT ON tasks BEGIN DELETE FROM tasks WHERE id=NEW.id; END",
+            "BEFORE INSERT ON audit WHEN NEW.event='tool.task_created' "
+            "BEGIN SELECT RAISE(ABORT,'synthetic-test-credential'); END",
+        ):
+            with self.subTest(trigger=trigger):
+                with store.connect() as db:
+                    db.execute("CREATE TRIGGER inject_failure " + trigger)
+                failure = self.client.put(path, json={"action": "approve"})
+                self.assertEqual(failure.status_code, 503)
+                self.assertNotIn("synthetic-test-credential", failure.text)
+                self.assertEqual(store.tasks(), [])
+                self.assertEqual(self.client.get(path).json()["status"], "awaiting_approval")
+                with store.connect() as db:
+                    db.execute("DROP TRIGGER inject_failure")
+        with self.new_client() as reopened:
+            result = reopened.put(path, json={"action": "approve"}).raise_for_status().json()
+            self.assertTrue(result["verified"])
+            self.assertEqual(reopened.get(path).json(), result)
+            self.assertEqual(reopened.put(path, json={"action": "approve"}).json(), result)
+            self.assertEqual(reopened.get(path.replace(path.split("/")[3], self.conversation())).status_code, 404)
+            self.assertEqual([task["id"] for task in store.tasks()], [result["task_id"]])
+            audit = reopened.get("/api/status").json()["audit"]
+            self.assertEqual([item["event"] for item in audit if item["proposal_id"] == result["id"]],
+                             ["tool.task_created", *(["tool.decision_failed"] * 3), "tool.task_proposed"])
+            for secret in ("本地测试备注", "合成审批标题", "synthetic-test-credential"):
+                self.assertNotIn(secret, str(audit))
+
+    def test_expiry_is_durable_at_24_hours_and_cannot_be_reapproved(self):
+        with patch("eco.store.now", return_value="2026-01-01T12:00:00.000+00:00"):
+            path = self.proposed()
+        with patch("eco.store.now", return_value="2026-01-02T11:59:59.999+00:00"):
+            self.assertEqual(self.client.get(path).json()["status"], "awaiting_approval")
+        with patch("eco.store.now", return_value="2026-01-02T12:00:00.000+00:00"):
+            result = self.client.put(path, json={"action": "approve"})
+            self.assertEqual(result.status_code, 409)
+            receipt = result.json()["proposal"]
+            self.assertTrue(receipt["expired"])
+            self.assertFalse(receipt["verified"])
+            self.assertEqual(receipt["status"], "cancelled")
+        with self.new_client() as reopened:
+            self.assertEqual(reopened.get(path).json(), receipt)
+            self.assertEqual(reopened.get(TASK_PERMISSION).json()["pending_count"], 0)
+            self.assertEqual(reopened.get("/api/tasks").json()["items"], [])
+            self.assertEqual(reopened.get("/api/status").text.count("tool.task_expired"), 1)
+
+    def test_changed_policy_revision_blocks_pending_execution(self):
+        path = self.proposed()
+        store = self.client.app.state.core.store
+        with store.connect() as db:
+            db.execute("UPDATE task_proposals SET permission_revision=0")
+        self.assertEqual(self.client.put(path, json={"action": "approve"}).status_code, 403)
+        self.assertEqual(self.client.put(path, json={"action": "reject"}).json()["status"], "cancelled")
+        self.assertEqual(store.tasks(), [])
+
+    def test_tool_output_rejects_short_and_other_provider_credentials(self):
+        self.configure(api_key="abcd")
+        self.configure(api_key="other-synthetic")
+        self.set_task_permission(True)
+        for key in ("abcd", "other-synthetic"):
+            conversation = self.conversation()
+            self.tool_calls = [self.task_call({"title": "合成标题", "notes": key})]
+            events = self.turn(conversation, text="请提议待办", propose_task=True)
+            self.assertEqual(events[-1]["status"], "failed")
+            self.assertNotIn(key, str(events))
+            self.assertNotIn(key, self.client.get(f"/api/conversations/{conversation}/messages").text)
+        self.assertEqual(self.client.get(TASK_PERMISSION).json()["pending_count"], 0)
+
+    def test_stopped_and_timed_out_tool_requests_are_audited_and_recoverable(self):
+        self.configure()
+        self.set_task_permission(True)
+        conversation = self.conversation()
+        self.mode = "timeout"
+        events = self.turn(conversation, text="请提议待办", propose_task=True)
+        self.assertEqual(events[-1]["status"], "failed")
+        self.assertNotIn("secret response", str(events))
+        core = self.client.app.state.core
+
+        async def stop():
+            turn = core.prepare(conversation, ChatInput(text="停止这轮", propose_task=True))
+            stream = core.generate(turn)
+            self.assertEqual((await anext(stream))["type"], "start")
+            await stream.aclose()
+
+        asyncio.run(stop())
+        self.assertNotIn(conversation, core.active)
+        self.assertEqual(self.client.get(TASK_PERMISSION).json()["pending_count"], 0)
+        audit = self.client.get("/api/status").text
+        self.assertIn("tool.proposal_timeout", audit)
+        self.assertIn("tool.proposal_stopped", audit)
+        self.mode = "ok"
+        self.tool_calls = [self.task_call({"title": "再次提议"})]
+        self.assertEqual(self.turn(conversation, text="再次提议", propose_task=True)[-2]["type"], "task_proposed")
 
     def test_task_tool_permission_defaults_off_without_sending_a_model_request(self):
         self.configure()

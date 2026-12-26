@@ -1,3 +1,4 @@
+import json
 import re
 import unicodedata
 from typing import Literal
@@ -12,7 +13,8 @@ Kind = Literal["episode", "fact", "preference", "task", "system"]
 SENSITIVITY = re.compile(
     r"密码|口令|密钥|身份证|银行卡|病历|住址|手机号|验证码|"
     r"password|passcode|api[_ -]?key|secret|sk-[a-z0-9]|token\s*[:=]|"
-    r"\b\d{7,}\b|[\w.+-]+@[\w.-]+\.[a-z]{2,}", re.I,
+    r"bearer\s+[\w.~+/-]+|(?<!\d)1[3-9]\d[ -]?\d{4}[ -]?\d{4}(?!\d)|"
+    r"(?<!\d)\d{7,}(?!\d)|(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}", re.I,
 )
 DIRECT = re.compile(r"^(?:请?记住|帮我记住|remember(?: that)?\b)\s*[:：，,]?\s*(.+)$", re.I)
 PREFERENCE = re.compile(r"^(?:我(?:更|最)?(?:喜欢|偏好|不喜欢)|i (?:prefer|like|dislike)\b)", re.I)
@@ -46,6 +48,10 @@ class MemoryConflict(Exception):
         self.existing = existing
 
 
+def is_sensitive(text):
+    return bool(SENSITIVITY.search(unicodedata.normalize("NFKC", text)))
+
+
 def normalized(text):
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split()).strip("。.!！？?；;")
 
@@ -67,7 +73,7 @@ def terms(text):
 def candidate(text):
     match = DIRECT.match(text)
     content = (match.group(1) if match else text).strip()
-    if not normalized(content) or len(content) > 300 or any(mark in content for mark in ("\n", "?", "？")) or SENSITIVITY.search(content):
+    if not normalized(content) or len(content) > 300 or any(mark in content for mark in ("\n", "?", "？")) or is_sensitive(content):
         return None
     if PREFERENCE.match(content):
         kind = "preference"
@@ -85,6 +91,27 @@ class MemoryEngine:
 
     def __init__(self, store):
         self.store = store
+        with store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_terms'").fetchone():
+                db.execute("""
+                    CREATE TABLE memory_terms (
+                        term TEXT NOT NULL,
+                        memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+                        PRIMARY KEY (term, memory_id)
+                    ) WITHOUT ROWID
+                """)
+                db.execute("CREATE INDEX memory_terms_by_id ON memory_terms(memory_id)")
+                credentials = store.provider_credentials()
+                for row in db.execute("SELECT id, content, active, sensitivity FROM memories"):
+                    if not any(key in row["content"] for key in credentials):
+                        self._index(db, row)
+
+    @staticmethod
+    def _index(db, row):
+        if row["active"] and row["sensitivity"] == "normal" and not is_sensitive(row["content"]):
+            db.executemany("INSERT INTO memory_terms VALUES (?, ?)",
+                           ((term, row["id"]) for term in terms(row["content"])))
 
     def list(self, query="", kind=None, limit=100, offset=0):
         return self.store.rows(
@@ -94,19 +121,23 @@ class MemoryEngine:
             (query, query, kind, kind, limit, offset),
         )
 
-    def related(self, query, limit=5):
+    def related(self, query, limit=5, *, credentials=()):
         query_terms = terms(query)
         if not query_terms:
             return []
         weights = {term: 1 if len(term) == 2 and not term.isascii() else 2 for term in query_terms}
-        # ponytail: rank the latest 1000 eligible memories; add FTS/vector indexing when the corpus grows.
+        # One snapshot, including ties. JSON avoids SQLite's bind limit for long queries.
         candidates = self.store.rows(
-            f"""SELECT {self.fields} FROM memories WHERE active=1 AND sensitivity='normal'
-                ORDER BY updated_at DESC, rowid DESC LIMIT 1000"""
+            f"""SELECT {self.fields} FROM memories
+                WHERE id IN (SELECT memory_id FROM memory_terms
+                             WHERE term IN (SELECT value FROM json_each(?)))
+                  AND active=1 AND sensitivity='normal'
+                ORDER BY updated_at DESC, rowid DESC""",
+            (json.dumps(list(query_terms), ensure_ascii=False),),
         )
         ranked = []
         for item in candidates:
-            if SENSITIVITY.search(item["content"]):
+            if is_sensitive(item["content"]) or any(key in item["content"] for key in credentials):
                 continue
             words = terms(item["content"])
             score = sum(weights[term] for term in words & query_terms)
@@ -122,7 +153,8 @@ class MemoryEngine:
             raise ValueError("记忆内容不能为空")
         match = SUBJECT.match(normalized_content)
         subject = normalized(match.group("zh") or match.group("en")) if match else None
-        sensitivity = "private" if SENSITIVITY.search(content) else value.sensitivity
+        sensitive = is_sensitive(content) or any(key in content for key in self.store.provider_credentials())
+        sensitivity = "private" if sensitive else value.sensitivity
         with self.store.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             existing = connection.execute(
@@ -163,6 +195,8 @@ class MemoryEngine:
                     sensitivity=excluded.sensitivity,active=excluded.active,normalized=excluded.normalized,
                     subject=excluded.subject
             """, row)
+            connection.execute("DELETE FROM memory_terms WHERE memory_id=?", (row["id"],))
+            self._index(connection, row)
         return {key: row[key] for key in self.fields.split(", ")}, target is None
 
     def delete(self, memory_id):

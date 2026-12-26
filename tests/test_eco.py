@@ -787,6 +787,33 @@ class AppTests(unittest.TestCase):
             self.assertNotIn(secret, response.text)
         self.assertEqual(self.requests, [])
 
+    def test_no_provider_credentials_in_cross_model_context(self):
+        # Existing memories may predate both provider configurations.
+        for credential in ("synthetic-test-credential", "other-model-credential"):
+            self.client.post("/api/memories", json={
+                "kind": "episode", "content": "orchid " + credential,
+            }).raise_for_status()
+        self.configure(api_key="other-model-credential")
+        current = self.configure()
+        saved = self.client.post("/api/memories", json={
+            "kind": "episode", "content": "lotus other-model-credential",
+        }).raise_for_status().json()
+        self.assertEqual(saved["memory"]["sensitivity"], "private")
+        conversation = self.conversation()
+        self.client.put("/api/privacy", json={"share_memory": True}).raise_for_status()
+        self.client.app.state.core.store.append_message(conversation, "user", "other-model-credential")
+        events = self.turn(conversation, text="orchid", provider_id=current)
+        self.assertEqual(events[0]["memory_count"], 0)
+        self.assertNotIn("credential", str(self.requests[-1][1]))
+        chat = f"/api/conversations/{conversation}/chat"
+        for text in ("other-model-credential", "Ｂｅａｒｅｒ synthetic", "电话13800000000请联系"):
+            response = self.client.post(chat, json={"text": text, "provider_id": current, "voice_turn": True})
+            self.assertEqual(response.status_code, 400)
+            self.assertNotIn(text, response.text)
+        self.client.put("/api/personality", json={"style": "other-model-credential"}).raise_for_status()
+        self.assertEqual(self.client.post(chat, json={"text": "hello"}).status_code, 400)
+        self.assertEqual(len(self.requests), 1)
+
     def test_context_budget(self):
         history = [{"role": "user", "content": "不应发送" * 3000}] + [
             {"role": "user", "content": "刚才的消息"}, {"role": "assistant", "content": "刚才的回答"},

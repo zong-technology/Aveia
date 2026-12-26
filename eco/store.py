@@ -41,7 +41,6 @@ class Store:
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.database = directory / "eco.sqlite3"
         self.database.touch(mode=0o600, exist_ok=True)
-        self.vault = Vault(directory)
         with self.connect() as connection:
             connection.execute("PRAGMA journal_mode=WAL")
             connection.executescript("""
@@ -91,6 +90,13 @@ class Store:
                     task_id TEXT, decided_at TEXT, revoked INTEGER NOT NULL DEFAULT 0
                 );
             """)
+            connection.execute("BEGIN IMMEDIATE")
+            saved = connection.execute("SELECT value FROM settings WHERE name='key_slot'").fetchone()
+            secrets = [row[0] for row in connection.execute("SELECT secret FROM providers WHERE secret IS NOT NULL")]
+            slot = json.loads(saved[0]) if saved else uuid4().hex
+            self.vault = Vault(directory, slot=slot, ciphertexts=secrets, migrate=not saved)
+            if not saved:
+                self._write_setting(connection, "key_slot", self.vault.slot)
             task_columns = {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}
             for column, definition in {
                 "remind_at": "TEXT", "reminded_at": "TEXT", "notification_sent_at": "TEXT",
@@ -106,6 +112,8 @@ class Store:
             proposal_columns = {row["name"] for row in connection.execute("PRAGMA table_info(task_proposals)")}
             if "revoked" not in proposal_columns:
                 connection.execute("ALTER TABLE task_proposals ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0")
+
+        self.vault.finish_migration()
 
     @contextmanager
     def connect(self):
@@ -149,6 +157,10 @@ class Store:
             return None
         row = rows[0]
         return json.loads(row["config"]), self.vault.decrypt(row["secret"])
+
+    def provider_credentials(self):
+        rows = self.rows("SELECT secret FROM providers WHERE secret IS NOT NULL")
+        return {self.vault.decrypt(row["secret"]) for row in rows if row["secret"]}
 
     def save_provider(self, provider_id, config, secret, clear_key):
         with self.connect() as connection:

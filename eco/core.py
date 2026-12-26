@@ -5,7 +5,7 @@ from contextlib import aclosing
 from dataclasses import dataclass
 
 from .context import build_context, estimate
-from .memory import DIRECT, SENSITIVITY, MemoryConflict, MemoryEngine, candidate
+from .memory import DIRECT, MemoryConflict, MemoryEngine, candidate, is_sensitive
 from .models import GatewayError, InvalidToolCall, OpenAICompatible
 from .settings import Personality, Privacy
 from .store import TASK_TOOL_CHANGED, TASK_TOOL_DISABLED, TaskToolPermissionDenied
@@ -91,22 +91,29 @@ class Core:
                 raise ValueError("只能重试最后一条未完成的消息")
             text = latest[0]["content"]
 
-        if request.voice_turn and SENSITIVITY.search(text):
+        if request.voice_turn and is_sensitive(text):
             raise ValueError("语音识别结果可能包含私密内容，未发送到模型。请检查后改用文字。")
-        if (DIRECT.match(text) and SENSITIVITY.search(text)) or (len(key) >= 8 and key in text):
+        credentials = self.store.provider_credentials()
+        if key:
+            credentials.add(key)
+        if (DIRECT.match(text) and is_sensitive(text)) or any(secret in text for secret in credentials):
             raise ValueError("检测到可能的私密内容，消息未发送。可在记忆中心手动保存私密记忆。")
         history = self.store.messages(conversation_id, before=request.retry_id, limit=60, context=True) if privacy.share_history else []
         history = [
             item for item in history
-            if not SENSITIVITY.search(item["content"]) and (len(key) < 8 or key not in item["content"])
+            if not is_sensitive(item["content"]) and not any(secret in item["content"] for secret in credentials)
         ]
-        memories = self.memory.related(text) if privacy.memory_enabled and privacy.share_memory else []
+        memories = (
+            self.memory.related(text, credentials=credentials)
+            if privacy.memory_enabled and privacy.share_memory else []
+        )
         budget = config["context_budget"] - config["max_output"]
         if request.propose_task:
             budget -= estimate(json.dumps(CREATE_TASK_SPEC, ensure_ascii=False))
-        messages, used_ids = build_context(
-            self.personality(), text, history, memories, budget,
-        )
+        personality = self.personality()
+        if any(secret in value for value in personality.model_dump().values() for secret in credentials):
+            raise ValueError("上下文可能包含模型凭证，请检查个性设置")
+        messages, used_ids = build_context(personality, text, history, memories, budget)
         self.active.add(conversation_id)
         return Turn(conversation_id, provider_id, config, key, messages, used_ids, text,
                     request.retry_id, privacy, revision, request.voice_turn)

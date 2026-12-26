@@ -57,6 +57,7 @@ function Start-InstalledEco([switch]$Background) {
     $start.Environment['PYTHONTZPATH'] = ''
     $start.Environment['LOCALAPPDATA'] = Split-Path -Parent $dataPath
     [void]$start.Environment.Remove('ECO_DATA_DIR')
+    [void]$start.Environment.Remove('ECO_KEY_DIR')
     $start.Environment['ECO_PORT'] = "$port"
     [Diagnostics.Process]::Start($start)
 }
@@ -165,8 +166,11 @@ try {
     Stop-InstalledEco $ecoProcess
     $ecoProcess = $null
     Uninstall-Eco
-    foreach ($file in @('eco.sqlite3', 'credentials.key')) {
-        if (-not (Test-Path -LiteralPath (Join-Path $dataPath $file))) { throw "Uninstall removed ECO data: $file" }
+    $keys = Join-Path (Split-Path -Parent $dataPath) 'ECO-Keys'
+    if (-not (Test-Path -LiteralPath (Join-Path $dataPath 'eco.sqlite3'))) { throw 'Uninstall removed ECO data.' }
+    if (Test-Path -LiteralPath (Join-Path $dataPath 'credentials.key')) { throw 'Unexpected plaintext key.' }
+    if (@(Get-ChildItem -LiteralPath $keys -Filter 'credentials.key.dpapi' -File -Recurse).Count -ne 1) {
+        throw 'Expected one retained DPAPI key outside the data directory.'
     }
     Write-Host "Windows installer lifecycle passed for ECO $ExpectedVersion."
 } catch {

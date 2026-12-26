@@ -40,7 +40,7 @@ try {
     $port = $listener.LocalEndpoint.Port
     $listener.Stop()
     $origin = "http://127.0.0.1:$port"
-    Set-Content -LiteralPath (Join-Path $fixture '.env') -Encoding ascii -Value @('ECO_DATA_DIR=./.eco', "ECO_PORT=$port")
+    Set-Content -LiteralPath (Join-Path $fixture '.env') -Encoding ascii -Value @('ECO_DATA_DIR=./.eco', 'ECO_KEY_DIR=./test-keys', "ECO_PORT=$port")
 
     if ((& $scriptPath Status).State -ne 'NotInstalled') { throw 'The test requires an unregistered task.' }
     $ownsTask = $true

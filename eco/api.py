@@ -1,27 +1,30 @@
 import asyncio
 import json
 import sqlite3
+from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager, suppress
 from pathlib import Path
+from typing import Annotated
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from starlette.background import BackgroundTask
 from starlette.datastructures import Headers, MutableHeaders
 
-from . import VERSION
+from . import PRODUCT_NAME, VERSION
 from .core import Core
 from .integrations import extensions
+from .local_plans import LocalPlans
 from .memory import Kind, Memory, MemoryConflict
+from .mobile import router as mobile_router
 from .models import GatewayError
 from .reminders import ReminderChanged, ReminderHub, run_reminder_scheduler
 from .security import browser_allowed, is_loopback
 from .settings import (
-    ChatInput, Personality, Privacy, Provider, ReminderAcknowledgement, ReminderAction,
-    ReminderSettings, TaskReminderDetails, TaskStatus, TaskToolPermission, ToolDecision,
+    ChatInput, Personality, PlanDecision, PlanRequest, Privacy, Provider, ReminderAcknowledgement,
+    ReminderAction, ReminderSettings, TaskReminderDetails, TaskStatus, ToolDecision, ToolPermission,
 )
 from .store import ProposalDecided, ProposalExecutionFailed, Store, data_directory
 
@@ -43,7 +46,7 @@ class LocalBoundary:
             scope["path"].startswith("/api/")
             and not browser_allowed(host, headers.get("origin"), headers.get("x-eco-request"))
         ):
-            await JSONResponse({"detail": "仅允许受信任的 ECO 本机请求"}, status_code=403)(scope, receive, send)
+            await JSONResponse({"detail": f"仅允许受信任的 {PRODUCT_NAME} 本机请求"}, status_code=403)(scope, receive, send)
             return
 
         async def secure_send(message):
@@ -60,6 +63,7 @@ class LocalBoundary:
 def create_app(directory=None, transport=None, reminder_interval=30):
     store = Store(Path(directory) if directory is not None else data_directory())
     core = Core(store, transport)
+    plans = LocalPlans(store)
     reminder_hub = ReminderHub()
 
     @asynccontextmanager
@@ -74,11 +78,12 @@ def create_app(directory=None, transport=None, reminder_interval=30):
             with suppress(asyncio.CancelledError):
                 await scheduler
 
-    app = FastAPI(title="ECO", version=VERSION, docs_url=None, redoc_url=None,
+    app = FastAPI(title=PRODUCT_NAME, version=VERSION, docs_url=None, redoc_url=None,
                   openapi_url=None, lifespan=lifespan)
     app.state.core = core
     app.state.reminder_events = reminder_hub
     app.add_middleware(LocalBoundary)
+    app.include_router(mobile_router)
     app.mount("/assets", StaticFiles(directory=WEB), name="assets")
 
     @app.exception_handler(RequestValidationError)
@@ -187,19 +192,24 @@ def create_app(directory=None, transport=None, reminder_interval=30):
         items = store.messages(conversation_id, before, limit=101)
         return {"items": items[-100:], "has_more": len(items) > 100}
 
-    @app.post("/api/conversations/{conversation_id}/chat")
-    async def chat(conversation_id: str, payload: ChatInput):
+    async def chat_stream(conversation_id: str, payload: ChatInput):
         turn = core.prepare(conversation_id, payload)
-
-        async def response_events():
+        try:
             async with aclosing(core.generate(turn)) as stream:
-                async for event in stream:
-                    yield json.dumps(event, ensure_ascii=False) + "\n"
+                yield stream
+        finally:
+            # The client can disconnect before the generator even starts.
+            core.release(turn)
+
+    @app.post("/api/conversations/{conversation_id}/chat")
+    async def chat(stream: Annotated[AsyncIterator[dict], Depends(chat_stream)]):
+        async def response_events():
+            async for event in stream:
+                yield json.dumps(event, ensure_ascii=False) + "\n"
 
         return StreamingResponse(
             response_events(), media_type="application/x-ndjson",
             headers={"X-Accel-Buffering": "no"},
-            background=BackgroundTask(core.active.discard, conversation_id),
         )
 
     @app.get("/api/conversations/{conversation_id}/task-proposals/{proposal_id}")
@@ -220,8 +230,30 @@ def create_app(directory=None, transport=None, reminder_interval=30):
         return store.task_tool_permission()
 
     @app.put("/api/tools/task-proposals/permission")
-    async def save_task_tool_permission(payload: TaskToolPermission):
+    async def save_task_tool_permission(payload: ToolPermission):
         return store.set_task_tool_permission(payload.enabled)
+
+    def local_check(operation, *args):
+        try:
+            return operation(*args)
+        except sqlite3.Error:
+            raise HTTPException(503, "未能核实审计，请检查权限和操作记录后重新预览") from None
+
+    @app.get("/api/tools/local-plans/permission")
+    def plan_permission():
+        return local_check(plans.permission)
+
+    @app.put("/api/tools/local-plans/permission")
+    def save_plan_permission(payload: ToolPermission):
+        return local_check(plans.set_permission, payload.enabled)
+
+    @app.post("/api/conversations/{conversation_id}/local-plans", status_code=201)
+    def propose_local_plan(conversation_id: str, payload: PlanRequest):
+        return local_check(plans.propose, conversation_id, payload.text, payload.revision)
+
+    @app.put("/api/conversations/{conversation_id}/local-plans/{plan_id}")
+    def decide_local_plan(conversation_id: str, plan_id: str, payload: PlanDecision):
+        return local_check(plans.decide, conversation_id, plan_id, payload)
 
     @app.get("/api/personality")
     async def personality():
@@ -304,7 +336,7 @@ def create_app(directory=None, transport=None, reminder_interval=30):
                 while not await request.is_disconnected():
                     try:
                         reminder = await asyncio.wait_for(queue.get(), timeout=15)
-                    except asyncio.TimeoutError:
+                    except TimeoutError:
                         yield ": keepalive\n\n"
                         continue
                     yield "event: reminder\ndata: " + json.dumps(reminder, ensure_ascii=False) + "\n\n"

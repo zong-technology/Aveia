@@ -42,7 +42,11 @@ def key_directory(directory: Path) -> Path:
     configured = _key_store_dir().expanduser()
     root = configured.resolve()
     data = directory.resolve()
-    if _linked(configured) or root.is_relative_to(data) or data.is_relative_to(root):
+    # A redirect inside a backup tree can make its resolved target look independent.
+    raw_root = Path(os.path.abspath(configured))
+    raw_data = Path(os.path.abspath(directory))
+    if (_linked(configured) or root.is_relative_to(data) or data.is_relative_to(root)
+            or raw_root.is_relative_to(raw_data) or raw_data.is_relative_to(raw_root)):
         raise ValueError("数据目录与密钥目录必须相互独立")
     return root
 
@@ -66,6 +70,12 @@ def _dpapi(data: bytes, protect: bool) -> bytes:
         return ctypes.string_at(blob_out.pbData, blob_out.cbData)
     finally:
         ctypes.windll.kernel32.LocalFree(blob_out.pbData)
+
+
+def _redirected_legacy_key(path: Path) -> bool:
+    # All candidate paths are derived from already resolved roots. An ancestor
+    # such as the old Windows ECO/keys directory can itself be a junction.
+    return _linked(path) or _linked(path.parent) or path.parent.resolve() != path.parent
 
 
 def _read_key(path):
@@ -117,10 +127,14 @@ class Vault:
         key = _read_key(path) if path.exists() else None
         self._migrated = []
         for source in sources:
-            if _linked(source.parent) or _linked(source):
+            if _redirected_legacy_key(source):
                 raise ValueError("旧密钥路径不可使用链接")
             if not source.exists():
                 continue
+            # Once the database has a slot, only its independent key can establish trust.
+            # A leftover matching legacy copy may still need post-commit cleanup.
+            if not migrate and key is None:
+                raise RuntimeError("缺少原密钥，请恢复独立密钥备份")
             previous = _read_key(source)
             if key is not None and key != previous:
                 raise RuntimeError("本地密钥冲突，已保留原文件")
@@ -148,7 +162,7 @@ class Vault:
     def finish_migration(self):
         # The database must durably reference the verified key before cleanup.
         for path, expected in self._migrated:
-            if not _linked(path.parent) and path.exists() and _read_key(path) == expected:
+            if not _redirected_legacy_key(path) and path.exists() and _read_key(path) == expected:
                 path.unlink(missing_ok=True)
         self._migrated.clear()
 

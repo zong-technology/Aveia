@@ -130,6 +130,7 @@ class Store:
                     )
             if "proposal_id" not in {row["name"] for row in connection.execute("PRAGMA table_info(audit)")}:
                 connection.execute("ALTER TABLE audit ADD COLUMN proposal_id TEXT")
+            connection.execute("CREATE INDEX IF NOT EXISTS proposal_events ON audit(proposal_id)")
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS pending_proposals ON task_proposals(message_id) "
                 "WHERE status='awaiting_approval'"
@@ -256,6 +257,17 @@ class Store:
         with self.connect() as connection:
             connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)", (event, now()))
 
+    def audit_plan_event(self, plan_id, event, *, history=None):
+        """Check the stored prefix and new event together before committing."""
+        timestamp = now()
+        with self.connect() as connection:
+            self._proposal_audit(connection, event, plan_id, timestamp)
+            if history is not None:
+                rows = connection.execute("SELECT event, created_at FROM audit WHERE proposal_id=? ORDER BY id", (plan_id,))
+                if [tuple(row) for row in rows] != [*history, (event, timestamp)]:
+                    raise sqlite3.IntegrityError("工具计划审计不完整")
+        return event, timestamp
+
     def tasks(self):
         reference = datetime.fromisoformat(now())
         return [self._task_view(row, reference) for row in self.rows("""
@@ -278,7 +290,10 @@ class Store:
                RETURNING *""",
             {"reminder_repeat": None, "reminder_timezone": None, **details, "id": uuid4().hex, "timestamp": timestamp},
         )) as cursor:
-            return dict(cursor.fetchone())
+            inserted = cursor.fetchone()
+            if inserted is None:
+                raise sqlite3.IntegrityError("未写入待办")
+            return dict(inserted)
 
     @staticmethod
     def _read_task_tool_permission(connection):
@@ -291,10 +306,13 @@ class Store:
 
     @staticmethod
     def _proposal_audit(connection, event, proposal_id, timestamp):
-        connection.execute(
-            "INSERT INTO audit(event, proposal_id, created_at) VALUES (?, ?, ?)",
-            (event, proposal_id, timestamp),
-        )
+        values = (event, proposal_id, timestamp)
+        cursor = connection.execute("INSERT INTO audit(event, proposal_id, created_at) VALUES (?, ?, ?)", values)
+        if cursor.rowcount != 1 or not connection.execute(
+            "SELECT 1 FROM audit WHERE id=? AND event=? AND proposal_id=? AND created_at=?",
+            (cursor.lastrowid, *values),
+        ).fetchone():
+            raise sqlite3.IntegrityError("未能核实提议审计")
 
     def _expire_proposals(self, connection, timestamp):
         # Use the original message time even after upgrade or restart. Recheck
@@ -338,10 +356,13 @@ class Store:
             revoked_count = 0
             if not enabled or not policy["enabled"]:
                 # Also invalidate orphaned pre-permission proposals on first enable.
-                revoked_count = connection.execute("""
+                revoked = connection.execute("""
                     UPDATE task_proposals SET status='cancelled', revoked=1, decided_at=?
-                    WHERE status='awaiting_approval'
-                """, (timestamp,)).rowcount
+                    WHERE status='awaiting_approval' RETURNING id
+                """, (timestamp,)).fetchall()
+                revoked_count = len(revoked)
+                for row in revoked:
+                    self._proposal_audit(connection, "tool.task_revoked", row["id"], timestamp)
                 if revoked_count:
                     connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)",
                                        ("tool.task_proposals_revoked", timestamp))
@@ -393,14 +414,16 @@ class Store:
         details = TaskDetails.model_validate_json(row["details"], strict=True).model_dump(mode="json")
         if details != json.loads(row["details"]):
             raise ProposalExecutionFailed
-        task_id = self._insert_task(connection, details, timestamp)["id"]
+        return self._insert_task(connection, details, timestamp)["id"]
+
+    def _verify_created_task(self, connection, task_id, details, timestamp):
+        # RETURNING precedes AFTER triggers. Verify after the decision and audit writes too.
         expected = {**details, "completed_at": None, "reminder_repeat": None, "reminder_timezone": None,
+                    "reminded_at": None, "notification_sent_at": None, "reminder_revision": 0,
                     "reminder_paused": 0, "created_at": timestamp, "updated_at": timestamp}
-        # RETURNING is evaluated before AFTER triggers. Read the actual stored row.
         saved = self._get_task(connection, task_id)
         if any(saved[field] != value for field, value in expected.items()):
             raise ProposalExecutionFailed
-        return task_id
 
     def decide_task_proposal(self, conversation_id, proposal_id, action):
         target = {"approve": "succeeded", "reject": "cancelled"}[action]
@@ -430,6 +453,8 @@ class Store:
                     )
                     event = "tool.task_created" if task_id else "tool.task_rejected"
                     self._proposal_audit(connection, event, proposal_id, timestamp)
+                    if task_id is not None:
+                        self._verify_created_task(connection, task_id, proposal["details"], timestamp)
                     result = self._task_proposal_view(self._owned_proposal(connection, conversation_id, proposal_id))
                     if result != {**proposal, "status": target, "task_id": task_id,
                                   "decided_at": timestamp, "verified": bool(task_id)}:
@@ -465,22 +490,26 @@ class Store:
             return self._task_view(row, datetime.fromisoformat(timestamp))
 
     def set_task_completed(self, task_id, completed):
-        row = self._write_task(
-            """UPDATE tasks SET
-                   updated_at=CASE WHEN (completed_at IS NOT NULL) = :completed THEN updated_at ELSE :timestamp END,
-                   completed_at=CASE WHEN :completed THEN COALESCE(completed_at, :timestamp) ELSE NULL END,
-                   reminder_revision=reminder_revision+((completed_at IS NOT NULL) != :completed),
-                   reminded_at=CASE WHEN NOT :completed AND completed_at IS NOT NULL AND reminder_repeat IS NULL
-                                    THEN NULL ELSE reminded_at END,
-                   notification_sent_at=CASE WHEN NOT :completed AND completed_at IS NOT NULL AND reminder_repeat IS NULL
-                                             THEN NULL ELSE notification_sent_at END
-               WHERE id=:id RETURNING *""",
-            {"id": task_id, "completed": completed}, "task.completed" if completed else "task.reopened",
-        )
-        return self._task_view(row, datetime.fromisoformat(now()))
+        with self.connect() as connection:
+            timestamp = now()
+            row = self._change_task(connection,
+                """UPDATE tasks SET
+                       updated_at=CASE WHEN (completed_at IS NOT NULL) = :completed THEN updated_at ELSE :timestamp END,
+                       completed_at=CASE WHEN :completed THEN COALESCE(completed_at, :timestamp) ELSE NULL END,
+                       reminder_revision=reminder_revision+((completed_at IS NOT NULL) != :completed),
+                       reminded_at=CASE WHEN NOT :completed AND completed_at IS NOT NULL AND reminder_repeat IS NULL
+                                        THEN NULL ELSE reminded_at END,
+                       notification_sent_at=CASE WHEN NOT :completed AND completed_at IS NOT NULL AND reminder_repeat IS NULL
+                                                 THEN NULL ELSE notification_sent_at END
+                   WHERE id=:id RETURNING *""",
+                {"id": task_id, "completed": completed}, "task.completed" if completed else "task.reopened", timestamp,
+            )
+            return self._task_view(row, datetime.fromisoformat(timestamp))
 
     def delete_task(self, task_id):
-        self._write_task("DELETE FROM tasks WHERE id=:id RETURNING id", {"id": task_id}, "task.deleted")
+        with self.connect() as connection:
+            self._change_task(connection, "DELETE FROM tasks WHERE id=:id RETURNING id",
+                              {"id": task_id}, "task.deleted", now())
 
     def reminder_settings(self):
         with self.connect() as connection:
@@ -616,10 +645,6 @@ class Store:
             connection.execute("UPDATE tasks SET reminded_at=?, updated_at=? WHERE id=?", (timestamp, timestamp, task_id))
             connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)", ("task.reminder_acknowledged", timestamp))
             return True
-
-    def _write_task(self, command, parameters, event):
-        with self.connect() as connection:
-            return self._change_task(connection, command, parameters, event, now())
 
     @staticmethod
     def _change_task(connection, command, parameters, event, timestamp):

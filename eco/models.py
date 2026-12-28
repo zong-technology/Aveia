@@ -116,7 +116,7 @@ async def sse_payloads(response):
 
 
 class OpenAICompatible:
-    async def generate(self, config, key, messages, *, transport=None, probe=False, tool=None):
+    async def generate(self, config, key, messages, *, transport=None, probe=False, tool=None, before_send=None):
         stream = config["stream"] and not probe
         payload = {
             "model": config["model"], "messages": messages,
@@ -140,6 +140,8 @@ class OpenAICompatible:
                         endpoint += suffix
                     # Some compatible providers stream without supporting usage metadata.
                     for attempt in range(2 if stream else 1):
+                        if before_send is not None:
+                            before_send()
                         async with client.stream("POST", endpoint, json=payload, headers=headers) as response:
                             if response.status_code in {400, 422} and attempt == 0 and stream:
                                 payload.pop("stream_options")

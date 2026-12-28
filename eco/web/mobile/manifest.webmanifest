@@ -1,0 +1,16 @@
+{
+  "id": "/mobile/",
+  "name": "Aveia",
+  "short_name": "Aveia",
+  "description": "通过 Aveia Cloud 授权设备和查看家庭节点状态",
+  "lang": "zh-CN",
+  "start_url": "/mobile/",
+  "scope": "/mobile/",
+  "display": "standalone",
+  "background_color": "#f4f7f4",
+  "theme_color": "#114a40",
+  "icons": [
+    {"src": "/mobile/icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "/mobile/icon-512.png", "sizes": "512x512", "type": "image/png"}
+  ]
+}

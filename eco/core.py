@@ -3,6 +3,7 @@ import logging
 from contextlib import aclosing
 from dataclasses import dataclass
 
+from . import PRODUCT_NAME
 from .context import build_context, estimate
 from .memory import DIRECT, MemoryConflict, MemoryEngine, candidate, is_sensitive
 from .models import GatewayError, GatewayTimeout, InvalidToolCall, OpenAICompatible
@@ -34,7 +35,7 @@ class Core:
         self.memory = MemoryEngine(store)
         self.transport = transport
         self.adapters = {"openai-compatible": OpenAICompatible()}
-        self.active = set()
+        self.active: dict[str, Turn] = {}
 
     def personality(self):
         return Personality.model_validate(self.store.setting("personality", {}))
@@ -51,15 +52,26 @@ class Core:
             raise PermissionError("请先在模型中心授权向所配置的 API 发送请求")
         return config, key
 
-    def messages_for(self, config, key, messages, *, probe=False, tool=None):
+    def messages_for(self, provider_id, config, key, messages, *, probe=False, revision=None):
+        def check_authorization():
+            # A compatibility retry is another disclosure of the entire context.
+            if revision is not None and self.store.task_tool_revision() != revision:
+                raise TaskToolPermissionDenied(TASK_TOOL_CHANGED)
+            if self.store.provider(provider_id) != (config, key):
+                message = "模型授权或配置已变更，请重新发送"
+                if revision is not None:
+                    raise TaskToolPermissionDenied(message)
+                raise GatewayError(message)
+
         return self.adapters["openai-compatible"].generate(
-            config, key, messages, transport=self.transport, probe=probe, tool=tool,
+            config, key, messages, transport=self.transport, probe=probe,
+            tool=CREATE_TASK_SPEC if revision is not None else None, before_send=check_authorization,
         )
 
     async def probe(self, provider_id):
         config, key = self.provider(provider_id)
         async with aclosing(self.messages_for(
-            config, key, [{"role": "user", "content": "Reply OK."}], probe=True,
+            provider_id, config, key, [{"role": "user", "content": "Reply OK."}], probe=True,
         )) as stream:
             async for event in stream:
                 if event.text.strip():
@@ -113,9 +125,14 @@ class Core:
         if any(secret in value for value in personality.model_dump().values() for secret in credentials):
             raise ValueError("上下文可能包含模型凭证，请检查个性设置")
         messages, used_ids = build_context(personality, text, history, memories, budget)
-        self.active.add(conversation_id)
-        return Turn(conversation_id, provider_id, config, key, messages, used_ids, text,
+        turn = Turn(conversation_id, provider_id, config, key, messages, used_ids, text,
                     request.retry_id, privacy, revision, request.voice_turn)
+        self.active[conversation_id] = turn
+        return turn
+
+    def release(self, turn):
+        if self.active.get(turn.conversation_id) is turn:
+            del self.active[turn.conversation_id]
 
     def memory_event(self, turn):
         if turn.retry_id or turn.voice_turn or not turn.privacy.memory_enabled:
@@ -153,10 +170,8 @@ class Core:
             memory_event = self.memory_event(turn)
             if memory_event:
                 yield memory_event
-            if proposes_task and self.store.task_tool_revision() != turn.task_tool_revision:
-                raise TaskToolPermissionDenied(TASK_TOOL_CHANGED)
             async with aclosing(self.messages_for(
-                turn.config, turn.key, turn.messages, tool=CREATE_TASK_SPEC if proposes_task else None,
+                turn.provider_id, turn.config, turn.key, turn.messages, revision=turn.task_tool_revision,
             )) as stream:
                 async for event in stream:
                     if event.usage is not None:
@@ -177,7 +192,7 @@ class Core:
                 if not text.strip():
                     raise GatewayError("模型没有返回可显示的文本")
                 if proposes_task:
-                    # A reply with a tool proposal may claim it already ran. Display only ECO's review card.
+                    # A reply with a tool proposal may claim it already ran. Display only Aveia's review card.
                     yield {"type": "delta", "text": text}
             else:
                 proposal_id = self.store.propose_task(turn.conversation_id, proposal, turn.task_tool_revision)
@@ -191,9 +206,9 @@ class Core:
                 self.store.audit("tool.proposal_timeout")
         except GatewayError as failure:
             status, error = "failed", str(failure)
-        except Exception as failure:
-            status, error = "failed", "本地处理失败，请查看 ECO 状态后重试"
-            logger.error("chat processing failed (%s)", type(failure).__name__)
+        except Exception:
+            status, error = "failed", f"本地处理失败，请查看 {PRODUCT_NAME} 状态后重试"
+            logger.error("chat processing failed")
         finally:
             try:
                 if proposes_task and status == "stopped":
@@ -204,7 +219,7 @@ class Core:
                         self.store.append_message(turn.conversation_id, "assistant", text, status)
                 self.store.record_usage(turn.provider_id, turn.config["model"], usage, status)
             finally:
-                self.active.discard(turn.conversation_id)
+                self.release(turn)
         if error:
             yield {"type": "error", "message": error, "user_id": user_id}
         if proposal_id is not None:

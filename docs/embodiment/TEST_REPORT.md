@@ -1,3 +1,7 @@
+# 验证报告 · 2026-12-27 本地整合
+
+Linux Python 3.12.3。整合 E453 后，`python -m coverage run -m unittest discover -s tests -v` 全仓 167 项通过，含语音授权和撤销、模拟心跳、离线队列和接管。首次专项检查发现撤销后仍可取得模拟帧，修复后回归通过。`python -m tests.display_smoke` 通过，使用 Chromium、环回服务、合成上游与本机 g++ 模拟器。E453 的设备返回值只验证逻辑分支。本轮未交叉编译、烧录、连接或测试实物，未改变硬件选型与阶段门槛。
+
 # 验证报告 · 2026-12-12
 
 代码 `fe94f16`，分支 `feat/eco-embodiment-v1`。下列结果仅覆盖软件、模拟和交叉编译。实物记录在末节。

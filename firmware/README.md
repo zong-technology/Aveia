@@ -1,4 +1,4 @@
-# ECO 电子眼 · Phase 1 实验环境
+# Aveia 电子眼 · Phase 1 实验环境
 
 只验证显示状态。无需接板、摄像头、麦克风、串口、API 密钥或外部模型。电脑端直接编译 [同一份 C++ 表情逻辑](eco_eyes/eyes.h)。屏幕驱动、真实串口桥和设备联网待开发。参见[接口、时间和状态](../docs/embodiment/DEVICE_ARCHITECTURE.md)。
 
@@ -11,7 +11,7 @@ python -m unittest tests.test_embodiment -v
 python -m firmware.simulator --preview
 ```
 
-打开生成的 `artifacts/eco-eyes.html`，可离线选择 14 种状态、暂停和播放。每种取 24 帧，100 ms 一帧，形状与配色由浏览器示意绘制。文件不访问硬件或网络。也可在 GitHub Actions 成功的 ECO checks 运行中下载 `eco-eyes-preview` 并解压。该实验工具没有打入 Windows Alpha.2 安装包。
+打开生成的 `artifacts/eco-eyes.html`，可离线选择 14 种状态、暂停和播放。每种取 24 帧，100 ms 一帧，形状与配色由浏览器示意绘制。文件不访问硬件或网络。也可在 GitHub Actions 成功的 Aveia checks 运行中下载 `eco-eyes-preview` 并解压。该实验工具没有打入 Windows Alpha.2 安装包。
 
 另开终端启动 `python -m eco`，按实际端口运行下列命令。开始一轮对话会看到 `idle → thinking → idle`，停止服务后看到 `offline`，Ctrl+C 退出。只在显示状态变化时打印 F1。若无模型配置，可运行下面的自动联调，测试使用临时目录和合成供应商。
 

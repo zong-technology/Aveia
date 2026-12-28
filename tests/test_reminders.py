@@ -79,6 +79,20 @@ class QuietHoursTests(unittest.TestCase):
 
 
 class RecurringReminderTests(unittest.TestCase):
+    def test_reopening_uses_one_clock_read_for_write_and_next_reminder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory))
+            task = store.create_task({
+                "title": "合成提醒", "notes": "", "due_on": None, "remind_at": "2030-01-01T09:00:00+00:00",
+            })
+            store.set_task_completed(task["id"], True)
+            before = "2030-01-01T08:59:59.999+00:00"
+            with patch("eco.store.now", side_effect=[before, "2030-01-01T09:00:00.000+00:00"]):
+                opened = store.set_task_completed(task["id"], False)
+            self.assertEqual(opened["updated_at"], before)
+            self.assertEqual(opened["next_reminder_at"], task["remind_at"])
+
+
     def test_daily_reminder_uses_local_clock_across_daylight_saving(self):
         anchor = datetime.fromisoformat("2026-03-07T14:00:00Z")  # 09:00 in New York
         for reference, latest, upcoming in (

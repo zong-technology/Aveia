@@ -47,6 +47,7 @@ def check_preview():
             errors = []
             page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
             page.set_content(html.read_text(encoding="utf-8"))
+            assert page.title() == "Aveia · 电子眼实验台"
             buttons = page.locator("nav button")
             assert buttons.count() == len(LABELS)
             for button in buttons.all():

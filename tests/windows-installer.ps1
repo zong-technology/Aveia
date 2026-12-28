@@ -1,7 +1,8 @@
 #Requires -Version 7.0
 param(
     [Parameter(Mandatory)][string]$Installer,
-    [Parameter(Mandatory)][string]$ExpectedVersion
+    [Parameter(Mandatory)][string]$ExpectedVersion,
+    [string]$FailureLogs
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,17 +12,21 @@ $Installer = (Resolve-Path -LiteralPath $Installer).Path
 $registration = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{59A5BA7B-F670-43B9-85A0-76D59D68C3DF}_is1'
 $programs = [Environment]::GetFolderPath('Programs', 'DoNotVerify')
 if (-not $programs) { throw 'Could not locate the current user Start menu Programs folder.' }
-$shortcutPath = Join-Path $programs 'ECO.lnk'
-if ((Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath $shortcutPath)) {
-    throw 'Run this test under a Windows account without an existing ECO installation or Start menu shortcut.'
+$shortcutPath = Join-Path $programs 'Aveia.lnk'
+$oldShortcut = Join-Path $programs 'ECO.lnk'
+if ((Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath $shortcutPath) -or
+    (Test-Path -LiteralPath $oldShortcut)) {
+    throw 'Run this test under a Windows account without an existing Aveia installation or Start menu shortcut.'
 }
 
-$fixture = Join-Path ([IO.Path]::GetTempPath()) ("ECO installer test " + [guid]::NewGuid())
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ("Aveia installer test " + [guid]::NewGuid())
 $installPath = Join-Path $fixture 'Installed application'
 $dataPath = Join-Path $fixture 'Local app data\ECO'
-$executable = Join-Path $installPath 'ECO.exe'
+$executable = Join-Path $installPath 'Aveia.exe'
+$oldExecutable = Join-Path $installPath 'ECO.exe'
 $uninstaller = Join-Path $installPath 'unins000.exe'
 $installLog = Join-Path $fixture 'install.log'
+$upgradeLog = Join-Path $fixture 'upgrade.log'
 $uninstallLog = Join-Path $fixture 'uninstall.log'
 $backgroundLog = Join-Path $dataPath 'eco-background.log'
 $headers = @{ 'X-ECO-Request' = '1' }
@@ -65,7 +70,7 @@ function Start-InstalledEco([switch]$Background) {
 function Wait-Eco([Diagnostics.Process]$Process) {
     $deadline = [DateTime]::UtcNow.AddSeconds(35)
     do {
-        if ($Process.HasExited) { throw "Installed ECO exited with code $($Process.ExitCode)." }
+        if ($Process.HasExited) { throw "Installed Aveia exited with code $($Process.ExitCode)." }
         try {
             $status = Invoke-RestMethod -Uri "$origin/api/status" -Headers $headers -NoProxy -TimeoutSec 2
         } catch {
@@ -73,18 +78,18 @@ function Wait-Eco([Diagnostics.Process]$Process) {
             continue
         }
         if ($status.status -ne 'ready' -or $status.version -cne $ExpectedVersion -or $status.data_directory -ne $dataPath) {
-            throw "Unexpected status from installed ECO: $($status | ConvertTo-Json -Compress -Depth 6)"
+            throw "Unexpected status from installed Aveia: $($status | ConvertTo-Json -Compress -Depth 6)"
         }
         return
     } while ([DateTime]::UtcNow -lt $deadline)
-    throw 'Installed ECO did not become ready within 35 seconds.'
+    throw 'Installed Aveia did not become ready within 35 seconds.'
 }
 
 function Stop-InstalledEco([Diagnostics.Process]$Process) {
     if ($null -eq $Process) { return }
     if (-not $Process.HasExited) {
         $Process.Kill($true)
-        if (-not $Process.WaitForExit(10000)) { throw 'Installed ECO did not stop.' }
+        if (-not $Process.WaitForExit(10000)) { throw 'Installed Aveia did not stop.' }
     }
     $Process.Dispose()
 }
@@ -114,9 +119,16 @@ try {
     foreach ($entry in @($executable, $uninstaller, $registration, $shortcutPath)) {
         if (-not (Test-Path -LiteralPath $entry)) { throw "Installation is missing: $entry" }
     }
+    $installed = Get-ItemProperty -LiteralPath $registration
+    if ($installed.DisplayName -cnotmatch '^Aveia\b' -or $installed.DisplayVersion -cne $ExpectedVersion) {
+        throw 'Unexpected installed product name or version.'
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $installPath 'licenses\components.txt'))) {
+        throw 'Missing bundled dependency notices.'
+    }
     $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
     if ($shortcut.TargetPath -ne $executable -or $shortcut.WorkingDirectory -ne $installPath -or $shortcut.Arguments) {
-        throw 'The ECO Start menu shortcut must launch the installed executable from its installation folder.'
+        throw 'The Aveia Start menu shortcut must launch the installed executable from its installation folder.'
     }
 
     $ecoProcess = Start-InstalledEco
@@ -124,14 +136,15 @@ try {
     $bound = @([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() |
         Where-Object Port -eq $port)
     if ($bound.Count -ne 1 -or -not $bound[0].Address.Equals([Net.IPAddress]::Loopback)) {
-        throw 'Installed ECO did not bind exclusively to the local loopback address.'
+        throw 'Installed Aveia did not bind exclusively to the local loopback address.'
     }
     $denied = Invoke-WebRequest -Uri "$origin/api/status" -NoProxy -TimeoutSec 5 -SkipHttpErrorCheck
     $crossOrigin = Invoke-WebRequest -Uri "$origin/api/status" -NoProxy -TimeoutSec 5 -SkipHttpErrorCheck `
         -Headers @{ 'X-ECO-Request' = '1'; 'Origin' = 'https://untrusted.example' }
-    if ($denied.StatusCode -ne 403 -or $crossOrigin.StatusCode -ne 403) { throw 'ECO local-request boundary is missing.' }
+    if ($denied.StatusCode -ne 403 -or $crossOrigin.StatusCode -ne 403) { throw 'Aveia local-request boundary is missing.' }
 
     $page = Invoke-WebRequest -Uri "$origin/" -NoProxy -TimeoutSec 5
+    if ($page.Content -cnotmatch '<title>Aveia ') { throw 'Unexpected installed window title.' }
     $module = Invoke-WebRequest -Uri "$origin/assets/hologram.js" -NoProxy -TimeoutSec 5
     $moduleSource = [Text.Encoding]::UTF8.GetString($module.RawContentStream.ToArray())
     if ($page.Content -notmatch 'class="voice-hologram"' -or $moduleSource -notmatch 'export function createHologram' -or
@@ -140,24 +153,32 @@ try {
     }
 
     $details = @{
-        title = 'Installed ECO persistence check'
+        title = 'Installed Aveia persistence check'
         remind_at = [DateTime]::UtcNow.AddDays(1).ToString('yyyy-MM-ddTHH:mm:ssZ')
         reminder_repeat = 'daily'
         reminder_timezone = 'America/New_York'
     } | ConvertTo-Json -Compress
     $task = Invoke-RestMethod -Uri "$origin/api/tasks" -Method Post -Headers $headers -NoProxy -TimeoutSec 5 `
         -ContentType 'application/json' -Body $details
-    if (-not $task.next_reminder_at) { throw 'The installed ECO did not calculate an IANA-zone recurring reminder.' }
+    if (-not $task.next_reminder_at) { throw 'The installed Aveia did not calculate an IANA-zone recurring reminder.' }
 
     Stop-InstalledEco $ecoProcess
     $ecoProcess = $null
-    Invoke-EcoSetup $Installer $installArguments $installLog
+    # Exercise the old launcher and shortcut markers in this disposable registration.
+    Copy-Item -LiteralPath $executable -Destination $oldExecutable
+    $legacy = (New-Object -ComObject WScript.Shell).CreateShortcut($oldShortcut)
+    $legacy.TargetPath = $oldExecutable
+    $legacy.Save()
+    Set-ItemProperty -LiteralPath $registration -Name DisplayIcon -Value $oldExecutable
+    Invoke-EcoSetup $Installer $installArguments $upgradeLog
+    if ((Test-Path -LiteralPath $oldExecutable) -or (Test-Path -LiteralPath $oldShortcut) -or
+        -not (Test-Path -LiteralPath $shortcutPath)) { throw 'Unexpected launchers after upgrade.' }
     $ecoProcess = Start-InstalledEco -Background
     Wait-Eco $ecoProcess
     $tasks = Invoke-RestMethod -Uri "$origin/api/tasks" -Headers $headers -NoProxy -TimeoutSec 5
     $saved = @($tasks.items | Where-Object id -eq $task.id)
     if ($saved.Count -ne 1 -or $saved[0].reminder_repeat -ne 'daily' -or $saved[0].reminder_timezone -ne 'America/New_York') {
-        throw 'Installed ECO did not restore the recurring task after reinstall and restart.'
+        throw 'Installed Aveia did not restore the recurring task after reinstall and restart.'
     }
     if ((Get-Content -LiteralPath $backgroundLog -Raw) -notmatch 'Uvicorn running on http://127\.0\.0\.1:') {
         throw 'The installed background process did not log startup.'
@@ -167,21 +188,34 @@ try {
     $ecoProcess = $null
     Uninstall-Eco
     $keys = Join-Path (Split-Path -Parent $dataPath) 'ECO-Keys'
-    if (-not (Test-Path -LiteralPath (Join-Path $dataPath 'eco.sqlite3'))) { throw 'Uninstall removed ECO data.' }
+    if (-not (Test-Path -LiteralPath (Join-Path $dataPath 'eco.sqlite3'))) { throw 'Uninstall removed Aveia data.' }
     if (Test-Path -LiteralPath (Join-Path $dataPath 'credentials.key')) { throw 'Unexpected plaintext key.' }
     if (@(Get-ChildItem -LiteralPath $keys -Filter 'credentials.key.dpapi' -File -Recurse).Count -ne 1) {
         throw 'Expected one retained DPAPI key outside the data directory.'
     }
-    Write-Host "Windows installer lifecycle passed for ECO $ExpectedVersion."
+    Write-Host "Windows installer lifecycle passed for Aveia $ExpectedVersion."
 } catch {
-    foreach ($log in @($installLog, $uninstallLog, $backgroundLog)) {
-        if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 30 | Out-Host }
+    # Save only logs from this disposable account before the fixture is removed.
+    if ($FailureLogs) {
+        New-Item -ItemType Directory -Path $FailureLogs -Force -ErrorAction Continue | Out-Null
+    }
+    foreach ($log in @($installLog, $upgradeLog, $uninstallLog, $backgroundLog)) {
+        if (Test-Path -LiteralPath $log -PathType Leaf) {
+            if ($FailureLogs) {
+                Copy-Item -LiteralPath $log -Destination $FailureLogs -ErrorAction Continue
+            }
+            Get-Content -LiteralPath $log -Tail 30 -ErrorAction Continue | Out-Host
+        }
     }
     throw
 } finally {
     Stop-InstalledEco $ecoProcess
     if (Test-Path -LiteralPath $uninstaller) {
         try { Uninstall-Eco } catch { Write-Warning "Could not clean up the test installation: $_" }
+    }
+    if (Test-Path -LiteralPath $oldShortcut) {
+        $legacy = (New-Object -ComObject WScript.Shell).CreateShortcut($oldShortcut)
+        if ($legacy.TargetPath -eq $oldExecutable) { Remove-Item -LiteralPath $oldShortcut }
     }
     Remove-Item -LiteralPath $fixture -Recurse -Force
 }

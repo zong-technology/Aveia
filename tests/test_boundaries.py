@@ -1,5 +1,6 @@
 """Use only disposable sibling paths and synthetic secrets."""
 
+import hashlib
 import logging
 import os
 import tempfile
@@ -20,6 +21,45 @@ class BoundaryTests(unittest.TestCase):
         self.keys = self.root / "keys"
         self.data = self.root / "data"
         self.enterContext(patch.dict(os.environ, ECO_KEY_DIR=str(self.keys)))
+
+    def test_missing_stable_key_does_not_import_plaintext_from_data_backup(self):
+        self.data.mkdir()
+        legacy = self.data / "credentials.key"
+        key = Fernet.generate_key()
+        legacy.write_bytes(key)
+        store = Store(self.data)
+        store.save_provider("model", {}, "synthetic", False)
+        self.assertFalse(legacy.exists())
+        legacy.write_bytes(key)
+        empty = self.root / "empty"
+        with patch.dict(os.environ, ECO_KEY_DIR=str(empty)), self.assertRaises(RuntimeError):
+            Store(self.data)
+        self.assertEqual(legacy.read_bytes(), key)
+        self.assertFalse(empty.exists())
+        self.assertEqual(Store(self.data).provider("model")[1], "synthetic")
+        self.assertFalse(legacy.exists())
+
+    @unittest.skipIf(os.name == "nt", "Symlink creation may require Windows developer mode")
+    def test_key_path_cannot_escape_data_through_intermediate_link(self):
+        self.data.mkdir()
+        alias = self.data / "redirect"
+        alias.symlink_to(self.root, target_is_directory=True)
+        with patch.dict(os.environ, ECO_KEY_DIR=str(alias / "keys")):
+            with self.assertRaises(ValueError):
+                Store(self.data)
+            with self.assertRaises(ValueError), instance_lock(self.data):
+                self.fail("redirected key root accepted")
+        self.assertFalse(self.keys.exists())
+        self.assertEqual(list(self.data.iterdir()), [alias])
+
+    def test_background_log_never_persists_dynamic_class_or_level_names(self):
+        record = logging.LogRecord("eco", logging.ERROR, "", 0,
+                                   "chat processing failed (%s)", ("SyntheticSecretError",), None)
+        record.levelname = "ERROR\nBearer synthetic-token"
+        output = BackgroundFormatter().format(record)
+        self.assertNotIn("SyntheticSecret", output)
+        self.assertNotIn("synthetic-token", output)
+        self.assertEqual(len(output.splitlines()), 1)
 
     def test_backup_roots_are_disjoint_before_any_write(self):
         for path in (self.keys, self.keys / "data", self.root, self.keys / ".." / "keys" / "data"):
@@ -64,6 +104,26 @@ class BoundaryTests(unittest.TestCase):
         linked.symlink_to(self.keys, target_is_directory=True)
         with patch.dict(os.environ, ECO_KEY_DIR=str(linked)), self.assertRaises(ValueError):
             Vault(other)
+
+    @unittest.skipIf(os.name == "nt", "Synthetic Windows path on a Unix symlink fixture")
+    def test_windows_legacy_key_lookup_rejects_redirected_ancestor(self):
+        self.data = self.root / "ECO"
+        self.data.mkdir()
+        old = hashlib.sha256(str(self.data.resolve()).encode()).hexdigest()[:16]
+        other = self.root / "other"
+        source = other / old / "credentials.key.dpapi"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"synthetic")
+        (self.data / "keys").symlink_to(other, target_is_directory=True)
+        key = Fernet.generate_key()
+        with (patch.dict(os.environ, ECO_KEY_DIR="", LOCALAPPDATA=str(self.root)),
+              patch("eco.security.sys.platform", "win32"),
+              patch("eco.security._dpapi", side_effect=[key, b"protected", key, key]) as dpapi):
+            with self.assertRaises(ValueError):
+                Store(self.data)
+            dpapi.assert_not_called()
+        self.assertEqual(source.read_bytes(), b"synthetic")
+        self.assertFalse((self.root / "ECO-Keys").exists())
 
     def test_dpapi_protect_and_readback_failure_preserve_legacy_file(self):
         self.data.mkdir()

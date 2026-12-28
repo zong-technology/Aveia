@@ -91,6 +91,6 @@ async def run_reminder_scheduler(store, hub, interval: float = 30):
             if hub.has_subscribers:
                 for reminder in store.claim_due_notifications():
                     hub.publish(reminder)
-        except Exception as error:
-            log.error("本机提醒调度遇到错误 (%s)", type(error).__name__)
+        except Exception:
+            log.error("本机提醒调度遇到错误")
         await asyncio.sleep(interval)

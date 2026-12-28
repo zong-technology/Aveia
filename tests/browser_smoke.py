@@ -1,4 +1,4 @@
-"""Run ECO and a synthetic provider over real loopback HTTP, then exercise the UI."""
+"""Run Aveia and a synthetic provider over real loopback HTTP, then exercise the UI."""
 import asyncio
 import json
 import os
@@ -15,6 +15,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from playwright.sync_api import expect, sync_playwright
 
+from eco import VERSION
 from eco.api import create_app
 
 
@@ -110,6 +111,8 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on("dialog", lambda dialog: dialog.accept())
     page.goto(origin, wait_until="networkidle")
+    expect(page).to_have_title("Aveia 智能管家")
+    expect(page.locator(".brand strong")).to_have_text("Aveia")
     expect(page.locator("#service-status")).to_have_text("本地服务在线")
     expect(page.locator("#send")).to_be_disabled()
     page.screenshot(path=artifacts / "eco-alpha-desktop.png")
@@ -150,6 +153,9 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
         "notificationTest.notifications.some(item => item.body === '整理阅读笔记')"
     ):
         page.wait_for_timeout(50)
+    assert page.evaluate(
+        "notificationTest.notifications.some(item => item.title === 'Aveia 待办提醒' && item.body === '整理阅读笔记')"
+    )
     assert page.evaluate("notificationTest.notifications.filter(item => item.body === '整理阅读笔记').length") == 1
     page.wait_for_timeout(250)
     assert page.evaluate("notificationTest.notifications.filter(item => item.body === '整理阅读笔记').length") == 1
@@ -257,7 +263,8 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
     expect(page.locator("#notice")).to_contain_text("模型连接成功")
 
     page.locator("#navigation [data-view=personality]").click()
-    page.locator("#personality [name=name]").fill("ECO 助手")
+    expect(page.locator("#personality [name=name]")).to_have_value("Aveia")
+    page.locator("#personality [name=name]").fill("Aveia 助手")
     page.get_by_role("button", name="保存个性").click()
     expect(page.locator("#notice")).to_have_text("个性配置已保存。")
     page.get_by_role("button", name="新建会话").click()
@@ -279,10 +286,19 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
 
     send("请发一段长回答")
     expect(page.locator(".message.assistant p").last).to_contain_text("分成三步")
-    page.locator("#stop").click()
+    # The stopped message renders before the final history refresh returns.
+    history = []
+    page.route("**/api/conversations", lambda route: history.append(route), times=1)
+    with page.expect_request("**/api/conversations"):
+        page.locator("#stop").click()
     expect(page.locator("#notice")).to_have_text("已停止生成。")
     expect(page.locator(".message.assistant small").last).to_have_text("已停止")
     assert cancelled.wait(3), "The upstream mock stream was not cancelled"
+    expect(page.locator("#retry")).to_be_disabled()
+    expect(page.locator("#open-checks")).to_be_disabled()
+    history[0].continue_()
+    expect(page.locator("#retry")).to_be_enabled()
+    expect(page.locator("#open-checks")).to_be_enabled()
     page.get_by_role("button", name="重试回答").click()
     expect(page.locator("#stop")).to_be_hidden()
     expect(page.locator(".message.assistant p").last).to_contain_text("回顾进度")
@@ -381,6 +397,7 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
     expect(page.locator("#memory-list")).to_contain_text("淡泡")
     with page.expect_download() as exported:
         page.get_by_role("button", name="导出 JSON").click()
+    assert exported.value.suggested_filename == "Aveia-memories.json"
     assert "淡泡" in exported.value.path().read_text(encoding="utf-8")
     page.get_by_role("button", name="删除").click()
     expect(page.locator("#memory-list")).to_contain_text("没有找到记忆")
@@ -390,7 +407,8 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
     page.locator("#navigation [data-view=models]").click()
     expect(page.locator("#usage")).to_contain_text("已知输入")
     page.locator("#navigation [data-view=system]").click()
-    expect(page.locator("#system-info")).to_contain_text("0.1.0-alpha")
+    expect(page.locator("#system-info h3")).to_have_text(f"Aveia {VERSION}")
+    page.screenshot(path=artifacts / "aveia-system.png")
     expect(page.locator("#audit")).to_contain_text("删除记忆")
     expect(page.locator("#audit")).to_contain_text("确认并创建待办")
     expect(page.locator("#audit")).to_contain_text("拒绝待办提议")

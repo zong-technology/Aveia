@@ -14,6 +14,7 @@ from uuid import uuid4
 import httpx
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from starlette.requests import ClientDisconnect
 
 from eco.api import create_app
 from eco.context import build_context, estimate
@@ -121,6 +122,84 @@ class AppTests(unittest.TestCase):
         proposal_id = events[-2]["proposal_id"]
         return f"/api/conversations/{conversation}/task-proposals/{proposal_id}"
 
+    def test_compatibility_retry_rechecks_tool_and_provider_authorization(self):
+        provider_id = self.configure()
+        self.set_task_permission(True)
+        store = self.client.app.state.core.store
+        conversation = self.conversation()
+        self.tool_calls = [self.task_call({"title": "仅新请求可创建"})]
+        for change in ("revision", "provider"):
+            calls = []
+
+            def revoke_before_retry(request, change=change, calls=calls):
+                calls.append(json.loads(request.content))
+                if len(calls) > 1:
+                    return self.upstream(request)
+                if change == "revision":
+                    store.set_task_tool_permission(False)
+                    store.set_task_tool_permission(True)
+                else:
+                    config, _ = store.provider(provider_id)
+                    store.save_provider(provider_id, {**config, "authorized": False}, None, False)
+                return httpx.Response(422)
+
+            with self.subTest(change=change), patch.object(self.transport, "handler", revoke_before_retry):
+                events = self.turn(conversation, text="合成重试", propose_task=True)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(events[-1]["status"], "failed")
+                self.assertNotIn("synthetic-test-credential", str(events))
+                self.assertEqual(store.task_tool_permission()["pending_count"], 0)
+        self.assertEqual(self.client.get("/api/status").text.count("tool.proposal_blocked"), 2)
+
+    def test_final_verification_covers_late_changes_and_silent_write_failures(self):
+        store = self.client.app.state.core.store
+        for trigger in (
+            "AFTER UPDATE ON task_proposals BEGIN UPDATE tasks SET title='changed' WHERE id=NEW.task_id; END",
+            "AFTER INSERT ON audit WHEN NEW.event='tool.task_created' BEGIN UPDATE tasks SET reminder_revision=7; END",
+            "BEFORE INSERT ON tasks BEGIN SELECT RAISE(IGNORE); END",
+            "BEFORE INSERT ON audit WHEN NEW.event='tool.task_created' BEGIN SELECT RAISE(IGNORE); END",
+            "AFTER INSERT ON audit WHEN NEW.event='tool.task_created' BEGIN DELETE FROM audit WHERE id=NEW.id; END",
+        ):
+            with self.subTest(trigger=trigger):
+                path = self.proposed()
+                before = len(store.tasks())
+                with store.connect() as db:
+                    db.execute("CREATE TRIGGER late_failure " + trigger)
+                try:
+                    failure = self.client.put(path, json={"action": "approve"})
+                finally:
+                    with store.connect() as db:
+                        db.execute("DROP TRIGGER late_failure")
+                self.assertEqual(failure.status_code, 503)
+                self.assertEqual(len(store.tasks()), before)
+                pending = self.client.get(path).raise_for_status().json()
+                self.assertEqual(pending["status"], "awaiting_approval")
+                self.assertFalse(pending["verified"])
+                self.assertIsNone(pending["task_id"])
+                with self.new_client() as reopened:
+                    result = reopened.put(path, json={"action": "approve"}).raise_for_status().json()
+                    self.assertTrue(result["verified"])
+                    self.assertEqual(reopened.get(path).json(), result)
+                    self.assertEqual(reopened.put(path, json={"action": "approve"}).json(), result)
+                    self.assertEqual(len(store.tasks()), before + 1)
+                    self.assertEqual([row["event"] for row in reopened.get("/api/status").json()["audit"]
+                                      if row["proposal_id"] == result["id"]],
+                                     ["tool.task_created", "tool.decision_failed", "tool.task_proposed"])
+
+    def test_revocation_has_one_audit_per_cancelled_proposal(self):
+        paths = [self.proposed(), self.proposed()]
+        self.assertEqual(self.set_task_permission(False)["revoked_count"], 2)
+        self.set_task_permission(False)
+        with self.new_client() as reopened:
+            audit = reopened.get("/api/status").json()["audit"]
+            for path in paths:
+                receipt = reopened.get(path).raise_for_status().json()
+                self.assertTrue(receipt["revoked"])
+                self.assertEqual([row["event"] for row in audit if row["proposal_id"] == receipt["id"]],
+                                 ["tool.task_revoked", "tool.task_proposed"])
+                self.assertEqual(reopened.put(path, json={"action": "approve"}).status_code, 409)
+            self.assertEqual(reopened.get("/api/tasks").json()["items"], [])
+
     def test_failed_readback_and_failed_audit_roll_back_before_retry(self):
         path = self.proposed()
         store = self.client.app.state.core.store
@@ -192,6 +271,91 @@ class AppTests(unittest.TestCase):
             self.assertNotIn(key, str(events))
             self.assertNotIn(key, self.client.get(f"/api/conversations/{conversation}/messages").text)
         self.assertEqual(self.client.get(TASK_PERMISSION).json()["pending_count"], 0)
+
+    def test_timeout_after_tool_frame_then_retry_and_competing_decisions(self):
+        self.configure()
+        self.set_task_permission(True)
+        conversation = self.conversation()
+        call = self.task_call({"title": "超时后重新提议", "notes": "仅本机"})
+        frame = {"choices": [{"delta": {"tool_calls": [{"index": 0, **call}]}, "finish_reason": "tool_calls"}]}
+
+        class MissingEnd(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield f"data: {json.dumps(frame)}\n\n".encode()
+                raise httpx.ReadTimeout("synthetic secret")
+
+        with patch.object(self.transport, "handler", return_value=httpx.Response(200, stream=MissingEnd())):
+            events = self.turn(conversation, text="工具超时", propose_task=True)
+        self.assertEqual(events[-1]["status"], "failed")
+        self.assertNotIn("synthetic secret", str(events))
+        self.assertEqual(self.client.get(TASK_PERMISSION).json()["pending_count"], 0)
+        self.assertIn("tool.proposal_timeout", self.client.get("/api/status").text)
+
+        self.tool_calls = [call]
+
+        def compatible(request):
+            if "stream_options" in json.loads(request.content):
+                return httpx.Response(400)
+            return self.upstream(request)
+
+        with patch.object(self.transport, "handler", compatible):
+            events = self.turn(conversation, text="重新授权", propose_task=True)
+        path = f"/api/conversations/{conversation}/task-proposals/{events[-2]['proposal_id']}"
+        with self.new_client() as other, ThreadPoolExecutor(max_workers=2) as pool:
+            approve = pool.submit(self.client.put, path, json={"action": "approve"})
+            reject = pool.submit(other.put, path, json={"action": "reject"})
+            results = [approve.result(timeout=10), reject.result(timeout=10)]
+        self.assertCountEqual([response.status_code for response in results], [200, 409])
+        receipt = self.client.get(path).raise_for_status().json()
+        for response in results:
+            result = response.json()
+            self.assertEqual(result if response.status_code == 200 else result["proposal"], receipt)
+        created = receipt["status"] == "succeeded"
+        self.assertEqual(receipt["verified"], created)
+        tasks = self.client.get("/api/tasks").json()["items"]
+        self.assertEqual([task["id"] for task in tasks], [receipt["task_id"]] if created else [])
+        audit = self.client.get("/api/status").json()["audit"]
+        self.assertEqual([row["event"] for row in audit if row["proposal_id"] == receipt["id"]],
+                         ["tool.task_created" if created else "tool.task_rejected", "tool.task_proposed"])
+        self.assertNotIn("仅本机", str(audit))
+
+    def test_disconnect_releases_only_its_own_turn(self):
+        self.configure()
+        self.set_task_permission(True)
+        conversation = self.conversation()
+        app = self.client.app
+        core = app.state.core
+        path = f"/api/conversations/{conversation}/chat"
+
+        async def exercise():
+            async def receive():
+                return {"type": "http.request", "body": b'{"text":"synthetic","propose_task":true}'}
+
+            async def disconnect(message):
+                if message["type"] == "http.response.start":
+                    raise OSError("synthetic disconnect")
+
+            async def request(send):
+                await app({"type": "http", "asgi": {"spec_version": "2.4"}, "method": "POST",
+                           "path": path, "query_string": b"", "client": ("127.0.0.1", 40000),
+                           "headers": [(b"host", b"127.0.0.1"), (b"x-eco-request", b"1"),
+                                       (b"content-type", b"application/json")]}, receive, send)
+
+            with self.assertRaises(ClientDisconnect):
+                await request(disconnect)
+            self.assertNotIn(conversation, core.active)
+            self.assertEqual(self.requests, [])
+
+            async def start_next(message):
+                if message.get("body") and json.loads(message["body"])["type"] == "done":
+                    core.prepare(conversation, ChatInput(text="下一轮"))
+
+            await request(start_next)
+            self.assertIn(conversation, core.active)
+            with self.assertRaises(ValueError):
+                core.prepare(conversation, ChatInput(text="重复发送"))
+
+        asyncio.run(exercise())
 
     def test_stopped_and_timed_out_tool_requests_are_audited_and_recoverable(self):
         self.configure()
@@ -935,7 +1099,7 @@ class AppTests(unittest.TestCase):
 
 
 class FakeDeskBox:
-    """Test double for the ECO-side lifecycle and access expectations."""
+    """Test double for the Aveia-side lifecycle and access expectations."""
 
     def __init__(self):
         self.audit_log = []

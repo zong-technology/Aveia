@@ -75,7 +75,7 @@ def launch_eco(directory, *, background=False):
                     pass
                 time.sleep(0.05)
             else:
-                raise RuntimeError(f"ECO CLI did not start for {directory.name}")
+                raise RuntimeError(f"Aveia CLI did not start for {directory.name}")
             yield client
         except Exception as error:
             # Read diagnostic output only after the child has stopped writing.
@@ -144,7 +144,7 @@ class CLIRecoveryTests(unittest.TestCase):
                 capture_output=True, text=True, timeout=15,
             )
             self.assertNotEqual(fixed.returncode, 0, fixed.stdout)
-            self.assertNotIn("ECO: http", fixed.stdout)
+            self.assertNotIn("Aveia: http", fixed.stdout)
 
             log_path = directory / "desktop.log"
             with log_path.open("wb") as logs:
@@ -155,7 +155,7 @@ class CLIRecoveryTests(unittest.TestCase):
                     deadline = time.monotonic() + 15
                     while process.poll() is None and time.monotonic() < deadline:
                         output = log_path.read_text(encoding="utf-8", errors="replace")
-                        ready = next((line for line in output.splitlines() if line.startswith("ECO: http")), "")
+                        ready = next((line for line in output.splitlines() if line.startswith("Aveia: http")), "")
                         if ready:
                             break
                         time.sleep(0.05)

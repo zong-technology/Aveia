@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $repo = Split-Path -Parent $PSScriptRoot
-$fixture = Join-Path ([IO.Path]::GetTempPath()) ("ECO deployment test " + [guid]::NewGuid())
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ("Aveia deployment test " + [guid]::NewGuid())
 $scriptPath = Join-Path $fixture 'scripts\eco-background.ps1'
 $dataPath = Join-Path $fixture '.eco'
 $log = Join-Path $dataPath 'eco-background.log'
@@ -26,7 +26,7 @@ function Wait-Eco([bool]$Ready) {
 
     & $scriptPath Status | Format-List | Out-Host
     if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log | Out-Host }
-    throw "ECO did not reach the expected readiness: $Ready."
+    throw "Aveia did not reach the expected readiness: $Ready."
 }
 
 try {
@@ -47,6 +47,7 @@ try {
     $installed = & $scriptPath Install
     if (-not $installed.Enabled -or $installed.WorkingDirectory -ne $fixture) { throw 'Unexpected installation.' }
     $registered = Get-ScheduledTask -TaskName $installed.TaskName -TaskPath '\'
+    if ($registered.Description -cne 'Aveia personal assistant (current user)') { throw 'Unexpected task description.' }
     if ($registered.Triggers[0].CimClass.CimClassName -ne 'MSFT_TaskLogonTrigger') { throw 'Missing sign-in trigger.' }
 
     & $scriptPath Start | Out-Null
@@ -62,14 +63,14 @@ try {
     if (-not (& $scriptPath Resume).Enabled) { throw 'Resume did not enable the task.' }
     Wait-Eco $true
     $tasks = Invoke-RestMethod -Uri "$origin/api/tasks" -Headers $headers -NoProxy
-    if ($tasks.items.id -notcontains $task.id) { throw 'ECO did not reload the saved task.' }
+    if ($tasks.items.id -notcontains $task.id) { throw 'Aveia did not reload the saved task.' }
     if ((Get-Content -LiteralPath $log -Raw) -notmatch 'Uvicorn running on http://127\.0\.0\.1:') {
         throw 'The background process did not write a startup log.'
     }
 
     if ((& $scriptPath Uninstall).State -ne 'NotInstalled') { throw 'Uninstall left the task registered.' }
     Wait-Eco $false
-    if (-not (Test-Path -LiteralPath (Join-Path $dataPath 'eco.sqlite3'))) { throw 'Uninstall removed ECO data.' }
+    if (-not (Test-Path -LiteralPath (Join-Path $dataPath 'eco.sqlite3'))) { throw 'Uninstall removed Aveia data.' }
     Write-Host 'Windows Task Scheduler lifecycle passed.'
 } finally {
     if ($ownsTask) { & $scriptPath Uninstall | Out-Null }

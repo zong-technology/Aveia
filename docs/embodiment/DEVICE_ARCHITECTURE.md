@@ -1,4 +1,4 @@
-# ECO Runtime 与实体终端
+# Aveia Runtime 与实体终端
 
 ## 已跑通 · 电脑端
 
@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart TB
-  UI["本机 Web 对话"] --> R["ECO Runtime"]
+  UI["本机 Web 对话"] --> R["Aveia Runtime"]
   R <--> DB["SQLite 记忆与配置"]
   R --> D["环回只读 display v1"]
   D --> B["本机状态桥"]
@@ -24,7 +24,7 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-  A["授权语音与视觉服务"] -.-> R["ECO Runtime"]
+  A["授权语音与视觉服务"] -.-> R["Aveia Runtime"]
   R -.-> G["设备网关与授权"]
   G -.-> S["ESP32-S3 感知与通信"]
   S -.-> G

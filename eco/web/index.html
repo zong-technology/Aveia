@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <title>ECO 智能管家</title>
+  <title>Aveia 智能管家</title>
   <link rel="stylesheet" href="/assets/style.css">
   <script src="/assets/app.js" type="module"></script>
 </head>
 <body>
   <aside class="sidebar">
-    <div class="brand"><span class="mark" aria-hidden="true">✦</span><div><strong>ECO</strong><span>个人 AI 智能管家</span></div></div>
+    <div class="brand"><span class="mark" aria-hidden="true">✦</span><div><strong>Aveia</strong><span>个人 AI 智能管家</span></div></div>
     <button id="new-chat" class="new-chat">＋ 新建会话</button>
     <nav id="navigation" aria-label="主导航">
       <button data-view="chat" aria-current="page">◈ <span>对话</span></button>
@@ -30,7 +30,7 @@
 
   <main>
     <header class="topbar">
-      <div><p class="topline">ECO 工作区</p><h1 id="view-title">对话</h1></div>
+      <div><p class="topline">Aveia 工作区</p><h1 id="view-title">对话</h1></div>
       <div class="top-actions">
         <label class="model-picker"><span>当前模型</span><select id="chat-provider" aria-label="当前模型"></select></label>
         <button class="quiet" id="theme" aria-label="切换深浅主题">切换主题</button>
@@ -69,7 +69,7 @@
         </div>
         <form id="composer" class="composer">
           <label class="sr-only" for="chat-input">消息</label>
-          <textarea id="chat-input" rows="2" maxlength="16000" required placeholder="给 ECO 发消息…"></textarea>
+          <textarea id="chat-input" rows="2" maxlength="16000" required placeholder="给 Aveia 发消息…"></textarea>
           <div id="dictation-controls" class="dictation-controls" role="group" aria-label="本机语音输入" hidden>
             <label>语言
               <select aria-label="识别语言">
@@ -83,6 +83,7 @@
           <div class="proposal-option">
             <label class="check"><input id="chat-propose-task" type="checkbox" autocomplete="off" disabled>允许本条消息提议待办</label>
             <button class="quiet" id="chat-tool-permission" type="button" data-view="system">管理工具权限</button>
+            <button class="quiet" id="open-checks" type="button" aria-haspopup="dialog" disabled>本机核验</button>
           </div>
           <div class="compose-actions">
             <span id="chat-rule">对话保存在本机</span>
@@ -99,7 +100,7 @@
           <button class="quiet" type="button" data-voice-end>返回文字对话</button>
         </header>
         <figure class="voice-hologram" data-hologram-renderer="static">
-          <div class="hologram-view" data-hologram-view role="group" tabindex="0" aria-label="ECO 全息形象，使用方向键旋转，按 Home 键重置">
+          <div class="hologram-view" data-hologram-view role="group" tabindex="0" aria-label="Aveia 全息形象，使用方向键旋转，按 Home 键重置">
             <canvas data-hologram aria-hidden="true"></canvas>
             <span class="hologram-fallback" data-hologram-fallback aria-hidden="true">✦</span>
           </div>
@@ -125,7 +126,7 @@
     <section id="view-tasks" class="page" hidden aria-label="待办事项">
       <button id="add-task" class="primary">＋ 新建待办</button>
       <label class="check"><input id="task-reminders-enabled" type="checkbox">启用本机待办提醒</label>
-      <p class="muted">ECO 服务运行时会在后台检查提醒。系统通知需由当前浏览器明确授权。</p>
+      <p class="muted">Aveia 服务运行时会在后台检查提醒。系统通知需由当前浏览器明确授权。</p>
       <div class="notification-preference">
         <button id="enable-system-notifications" class="quiet" type="button">启用系统通知</button>
         <span id="notification-permission" role="status"></span>
@@ -146,7 +147,7 @@
     </section>
 
     <section id="view-memory" class="page" hidden>
-      <div class="page-intro"><h2>记忆中心</h2><p>查看、搜索并管理 ECO 保存的记忆。</p></div>
+      <div class="page-intro"><h2>记忆中心</h2><p>查看、搜索并管理 Aveia 保存的记忆。</p></div>
       <div class="toolbar">
         <label><span>搜索记忆</span><input id="memory-search" type="search" maxlength="200" placeholder="搜索内容"></label>
         <label><span>分类</span><select id="memory-filter"></select></label>
@@ -187,6 +188,11 @@
     <section id="view-system" class="page" hidden>
       <div class="page-intro"><h2>系统设置</h2><p>查看本地服务、隐私和日志。</p></div>
       <div class="panel" id="system-info"></div>
+      <section class="panel">
+        <h3>iPhone 授权终端</h3>
+        <p>本机仅供预览。配对设备需用 iPhone 访问已接入 Aveia Cloud 的 HTTPS 地址。</p>
+        <a class="mobile-preview" href="/mobile/" target="_blank" rel="noopener noreferrer">查看手机端与添加步骤 ↗</a>
+      </section>
       <form class="panel" id="privacy" inert>
         <h3>隐私</h3>
         <label class="check"><input name="memory_enabled" type="checkbox">启用记忆功能</label>
@@ -206,6 +212,13 @@
           <button class="quiet" type="button" id="retry-task-tool-status" hidden>重新读取权限</button>
         </div>
       </section>
+      <section class="panel" aria-labelledby="check-settings-title">
+        <h3 id="check-settings-title">本机文件核验</h3>
+        <p>开启后创建专用目录。只放入希望核验的文本副本，在对话页逐步授权。关闭会撤销待确认计划，服务重启后需重新开启。</p>
+        <p id="check-directory"></p>
+        <p id="check-permission" role="status"></p>
+        <button type="button" id="toggle-checks" disabled>读取权限中…</button>
+      </section>
       <div class="panel"><h3>最近操作记录</h3><ul id="audit"></ul></div>
     </section>
 
@@ -214,6 +227,24 @@
       <div id="extension-list" class="record-list"></div>
     </section>
   </main>
+
+  <dialog id="check-dialog" aria-labelledby="check-title">
+    <form id="check-form" autocomplete="off">
+      <div class="check-heading"><h2 id="check-title">本机文件核验</h2><span>仅本机</span></div>
+      <p>只读专用目录中的 UTF-8 文本，每份最多 64 KiB。指令和结果不会发给模型或加入聊天记录。</p>
+      <label class="form-field" id="check-draft">想核验什么？
+        <textarea id="check-input" required maxlength="2048" rows="3" spellcheck="false" placeholder="检查「说明.txt」是否包含「通过」，再核对「副本.txt」与上一份一致。"></textarea>
+        <small>最多 6 步，支持包含、等于、SHA-256 和与上一份一致。</small>
+      </label>
+      <p id="check-feedback" role="status"></p>
+      <div id="check-steps" class="record-list"></div>
+      <div class="dialog-actions">
+        <button class="quiet" type="button" id="check-close">关闭</button>
+        <button class="primary" type="button" id="check-settings" hidden>前往系统设置</button>
+        <button class="primary" type="submit" id="check-submit" disabled>预览计划</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="task-dialog" aria-labelledby="task-dialog-title">
     <form id="task-form" class="form-grid">
@@ -246,7 +277,7 @@
       <label>最大输出 Token<input name="max_output" type="number" required min="32" max="8192" value="800"></label>
       <label>上下文预算<input name="context_budget" type="number" required min="2048" max="128000" value="12000"></label>
       <label class="check"><input name="stream" type="checkbox" checked> 启用供应商流式输出</label>
-      <label class="check wide"><input name="authorized" type="checkbox"> 允许 ECO 将请求及隐私设置允许的上下文发送到该 API 地址</label>
+      <label class="check wide"><input name="authorized" type="checkbox"> 允许 Aveia 将请求及隐私设置允许的上下文发送到该 API 地址</label>
       <p class="form-error wide" role="alert" hidden></p>
       <div class="dialog-actions wide"><button type="button" class="quiet" data-close>取消</button><button class="primary">保存模型</button></div>
     </form>

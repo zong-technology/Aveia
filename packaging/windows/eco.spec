@@ -8,7 +8,10 @@ analysis = Analysis(
     [str(packaging_dir / "eco_entry.py")],
     pathex=[str(root)],
     datas=[
-        (str(root / "eco" / "web"), "eco/web"),
+        (str(root / "eco" / "web" / "index.html"), "eco/web"),
+        (str(root / "eco" / "web" / "style.css"), "eco/web"),
+        (str(root / "eco" / "web" / "*.js"), "eco/web"),
+        (str(root / "eco" / "web" / "mobile"), "eco/web/mobile"),
         *collect_data_files("certifi"),
         *collect_data_files("tzdata"),
     ],
@@ -26,8 +29,8 @@ executable = EXE(
     analysis.scripts,
     [],
     exclude_binaries=True,
-    name="ECO",
+    name="Aveia",
     console=True,
     upx=False,
 )
-bundle = COLLECT(executable, analysis.binaries, analysis.datas, name="ECO", upx=False)
+bundle = COLLECT(executable, analysis.binaries, analysis.datas, name="Aveia", upx=False)

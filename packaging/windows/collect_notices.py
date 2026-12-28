@@ -2,6 +2,7 @@ import argparse
 import platform
 import shutil
 import sys
+import sysconfig
 from importlib.metadata import PackagePath, distribution
 from pathlib import Path
 
@@ -27,6 +28,8 @@ def main() -> None:
     args = parser.parse_args()
 
     python_license = Path(sys.base_prefix) / "LICENSE.txt"
+    if not python_license.is_file():
+        python_license = Path(sysconfig.get_path("stdlib")) / "LICENSE.txt"
     args.destination.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(python_license, args.destination / "Python-LICENSE.txt")
     components = [f"Python {platform.python_version()}"]

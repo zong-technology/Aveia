@@ -6,6 +6,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
+from . import PRODUCT_NAME
+
 
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -67,8 +69,21 @@ class ToolDecision(Input):
     action: Literal["approve", "reject"]
 
 
-class TaskToolPermission(Input):
+class ToolPermission(Input):
     enabled: StrictBool
+
+
+TaskToolPermission = ToolPermission  # Existing Python callers.
+MAX_CHECKS = 6
+
+
+class PlanRequest(Input):
+    text: str = Field(min_length=1, max_length=2048)
+    revision: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class PlanDecision(ToolDecision):
+    steps: list[str] = Field(default_factory=list, max_length=MAX_CHECKS)
 
 
 class ReminderSettings(Input):
@@ -123,7 +138,7 @@ class Provider(Input):
 
 
 class Personality(Input):
-    name: str = Field(default="ECO", min_length=1, max_length=40)
+    name: str = Field(default=PRODUCT_NAME, min_length=1, max_length=40)
     language: str = Field(default="简体中文", min_length=1, max_length=50)
     style: str = Field(default="自然、友好、直接", min_length=1, max_length=100)
     detail: Literal["简洁", "适中", "详细"] = "适中"

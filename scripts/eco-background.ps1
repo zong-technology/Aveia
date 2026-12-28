@@ -9,13 +9,14 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 if ($env:OS -ne 'Windows_NT') {
-    throw 'ECO background management requires Windows Task Scheduler.'
+    throw 'Aveia background management requires Windows Task Scheduler.'
 }
 
 $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
 $taskName = "ECO-$($identity.User.Value)"
 $taskPath = '\'
-$description = 'ECO personal assistant (current user)'
+$description = 'Aveia personal assistant (current user)'
+$legacyDescription = 'ECO personal assistant (current user)'
 $repo = Split-Path -Parent $PSScriptRoot
 $interpreter = '.venv\Scripts\pythonw.exe'
 $arguments = '-m eco --background'
@@ -29,8 +30,8 @@ function Get-EcoTask {
 }
 
 function Assert-EcoTask($Task) {
-    if ($Task.Description -ne $description -or @($Task.Actions).Count -ne 1) {
-        throw "Task '$taskName' does not match the ECO registration."
+    if ($Task.Description -notin @($description, $legacyDescription) -or @($Task.Actions).Count -ne 1) {
+        throw "Task '$taskName' does not match the Aveia registration."
     }
     $principal = $Task.Principal
     $owner = $principal.UserId
@@ -53,14 +54,14 @@ function Assert-EcoTask($Task) {
     if (-not [IO.Path]::IsPathRooted($launch.WorkingDirectory) -or
         $launch.Execute -ne [IO.Path]::Combine($launch.WorkingDirectory, $interpreter) -or
         $launch.Arguments -ne $arguments) {
-        throw "Task '$taskName' does not match the ECO launch command."
+        throw "Task '$taskName' does not match the Aveia launch command."
     }
 }
 
 function Assert-Launcher($Root) {
     if (-not (Test-Path -LiteralPath (Join-Path $Root $interpreter) -PathType Leaf) -or
         -not (Test-Path -LiteralPath (Join-Path $Root 'eco\__main__.py') -PathType Leaf)) {
-        throw "Prepare the Python 3.12 .venv and ECO checkout in '$Root' first. See README.md."
+        throw "Prepare the Python 3.12 .venv and Aveia checkout in '$Root' first. See README.md."
     }
 }
 
@@ -74,14 +75,14 @@ function Suspend-EcoTask($Task) {
 $task = Get-EcoTask
 if ($null -ne $task) { Assert-EcoTask $task }
 if ($null -eq $task -and $Action -in @('Start', 'Pause', 'Resume')) {
-    throw 'ECO background operation is not installed. Run Install first.'
+    throw 'Aveia background operation is not installed. Run Install first.'
 }
 
 switch ($Action) {
     'Install' {
         if ($null -ne $task) {
             if ($task.Actions[0].WorkingDirectory -ne $repo) {
-                throw 'ECO is registered from another checkout. Inspect Status and Uninstall it before moving the registration.'
+                throw 'Aveia is registered from another checkout. Inspect Status and Uninstall it before moving the registration.'
             }
             break
         }
@@ -98,7 +99,7 @@ switch ($Action) {
     { $_ -in @('Start', 'Resume') } {
         Assert-Launcher $task.Actions[0].WorkingDirectory
         if (-not $task.Settings.Enabled) {
-            if ($Action -eq 'Start') { throw 'ECO background operation is paused. Run Resume to enable it.' }
+            if ($Action -eq 'Start') { throw 'Aveia background operation is paused. Run Resume to enable it.' }
             Enable-ScheduledTask -InputObject $task | Out-Null
             $task = Get-EcoTask
         }

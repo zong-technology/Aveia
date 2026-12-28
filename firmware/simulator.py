@@ -87,7 +87,7 @@ def preview(tick, output):
 if __name__ == "__main__":
     args = argparse.ArgumentParser(description=__doc__)
     mode = args.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--live", type=int, metavar="PORT", help="watch an ECO loopback instance")
+    mode.add_argument("--live", type=int, metavar="PORT", help="watch an Aveia loopback instance")
     mode.add_argument("--preview", action="store_true", help="render standalone HTML samples")
     options = args.parse_args()
     if options.live is not None and not 1 <= options.live <= 65535:

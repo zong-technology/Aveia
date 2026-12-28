@@ -13,6 +13,7 @@ from logging.handlers import RotatingFileHandler
 import uvicorn
 from dotenv import load_dotenv
 
+from . import PRODUCT_NAME, VERSION
 from .api import create_app
 from .security import key_directory, private_file
 from .store import data_directory
@@ -66,7 +67,7 @@ def desktop_listener(port):
 
 
 class DesktopServer(uvicorn.Server):
-    """Open ECO only after its own loopback listener is ready."""
+    """Open Aveia only after its own loopback listener is ready."""
 
     def __init__(self, config, *, open_browser=True):
         super().__init__(config)
@@ -77,7 +78,7 @@ class DesktopServer(uvicorn.Server):
         if self.started and not self.should_exit:
             port = self.servers[0].sockets[0].getsockname()[1]
             address = f"http://{LOOPBACK_HOST}:{port}/"
-            print(f"ECO: {address}  |  Ctrl+C to stop.", flush=True)
+            print(f"{PRODUCT_NAME}: {address}  |  Ctrl+C to stop.", flush=True)
             if self.open_browser:
                 threading.Thread(target=webbrowser.open, args=(address,), daemon=True).start()
 
@@ -90,14 +91,15 @@ class BackgroundFormatter(logging.Formatter):
         r"|(?:Started|Finished) server process \[[0-9]+\]|Shutting down"
         r"|(?:Waiting for application (?:startup|shutdown)|Application (?:startup|shutdown) complete)\."
         r"|ECO_PORT must be an integer from 0 to 65535\."
-        r"|(?:ECO startup failed|chat processing failed|本机提醒调度遇到错误) \([A-Za-z]+Error\)"
+        rf"|{re.escape(PRODUCT_NAME)} startup failed|chat processing failed|本机提醒调度遇到错误"
     )
 
     def format(self, record):
         message = record.getMessage()
         if not self.allowed.fullmatch(message):
             message = "诊断详情已隐藏"
-        return f"{self.formatTime(record)} {record.levelname} {message}"
+        level = {10: "DEBUG", 20: "INFO", 30: "WARNING", 40: "ERROR", 50: "CRITICAL"}.get(record.levelno, "UNKNOWN")
+        return f"{self.formatTime(record)} {level} {message}"
 
 
 def run_server(directory, background, *, desktop=False, open_browser=False):
@@ -143,16 +145,20 @@ def run_server(directory, background, *, desktop=False, open_browser=False):
             pass
         if not server.started:
             return 1
-    except Exception as error:
+    except Exception:
         if not background:
             raise
-        logging.error("ECO startup failed (%s)", type(error).__name__)
+        logging.error("%s startup failed", PRODUCT_NAME)
         return 1
     return 0
 
 
 def main(*, open_browser=False):
-    parser = argparse.ArgumentParser(prog="ECO" if open_browser else "python -m eco")
+    parser = argparse.ArgumentParser(
+        prog=PRODUCT_NAME if open_browser else "python -m eco",
+        description=f"{PRODUCT_NAME} personal assistant",
+    )
+    parser.add_argument("--version", action="version", version=f"{PRODUCT_NAME} {VERSION}")
     parser.add_argument("--background", action="store_true", help="Write status to a local rotating log")
     parser.add_argument("--no-browser", action="store_true", help="Run without opening a browser window")
     args = parser.parse_args()
@@ -166,7 +172,7 @@ def main(*, open_browser=False):
             )
     except InstanceInUse:
         if sys.stderr is not None:
-            print("ECO is already running for this data directory.", file=sys.stderr)
+            print(f"{PRODUCT_NAME} is already running for this data directory.", file=sys.stderr)
         return 3
 
 

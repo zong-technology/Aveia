@@ -9,7 +9,7 @@
 | [ESP-IDF 版本政策](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/versions.html)、[v5.5.2 I²S 标准模式](https://docs.espressif.com/projects/esp-idf/en/v5.5.2/esp32s3/api-reference/peripherals/i2s.html) | S3 标准全双工模式共用 WS 与 BCLK，两向分配通道，同槽宽与采样率 | 先以[官方标准示例](https://github.com/espressif/esp-idf/tree/v5.5.2/examples/peripherals/i2s/i2s_basic/i2s_std)和[联网示例](https://github.com/espressif/esp-idf/tree/v5.5.2/examples/wifi/getting_started/station)作基线。Phase 2 选在维护的补丁版本并锁依赖，未编译 S3 |
 | [ESP-SR AFE](https://docs.espressif.com/projects/esp-sr/en/latest/esp32s3/audio_front_end/README.html)、[组件清单](https://github.com/espressif/esp-sr/blob/master/idf_component.yml) | 本轮清单 2.6.2 要求 IDF ≥5.0。候选 AEC、VAD、降噪。M 为麦克风，R 为播放参考 | 单麦加同步参考优先。按所选模型核实通道顺序、采样、分区、CPU/堆、许可和语言能力。单麦无阵列定位能力 |
 | [esp-webrtc-solution](https://github.com/espressif/esp-webrtc-solution)、[本地双向音频示例](https://github.com/espressif/esp-webrtc-solution/tree/main/solutions/doorbell_local) | 评估双向媒体、抖动管理、局域网信令。当前 `esp_webrtc` [清单](https://github.com/espressif/esp-webrtc-solution/blob/main/components/esp_webrtc/idf_component.yml) 为 1.0.0 | 示例默认 ESP32-P4，文档指向 IDF master 或 v5.4，不能据此认定 v5.5 或 C01 可用。先隔离评估编译和内存，禁用常开视频、人物检测及示例明文凭据 |
-| ECO 内部 TLS 双向音频流候选 | 先验证本机双向 PCM、时间戳和打断，可再加压缩编解码 | 简单可靠传输可能在丢包时排队。与 WebRTC 在同网络、相同帧长下量延迟、恢复、资源及复杂度后再定 |
+| Aveia 内部 TLS 双向音频流候选 | 先验证本机双向 PCM、时间戳和打断，可再加压缩编解码 | 简单可靠传输可能在丢包时排队。与 WebRTC 在同网络、相同帧长下量延迟、恢复、资源及复杂度后再定 |
 
 以上是查阅记录，不是生产版本锁定。接入前保存具体 tag/提交、依赖锁、许可证和目标板构建记录，检查二进制库分发条件。不要把语音服务密钥放进固件。采用 Runtime 适配器对接流式 ASR、TTS 或原生双向会话，统一开始、推送音频、增量事件、取消、结束、错误与用量。切换供应商不得扩大外发范围。
 

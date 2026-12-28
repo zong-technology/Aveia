@@ -1,4 +1,4 @@
-"""ECO-side Draft interfaces. Transport, auth encoding and wire fields require joint review."""
+"""Aveia-side Draft interfaces. Transport, auth encoding and wire fields require joint review."""
 
 from datetime import datetime
 from enum import StrEnum

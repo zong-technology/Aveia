@@ -27,9 +27,9 @@ class DisplayTests(unittest.TestCase):
                 client.post("/api/providers", json=provider()).raise_for_status()
                 conversation = client.post("/api/conversations").json()["id"]
                 core = app.state.core
-                core.prepare(conversation, ChatInput(text="synthetic only"))
+                turn = core.prepare(conversation, ChatInput(text="synthetic only"))
                 self.assertEqual(client.get(path).json(), {"version": 1, "state": "thinking"})
-                core.active.discard(conversation)
+                core.release(turn)
                 self.assertEqual(runtime_state(client), "idle")
 
     def test_untrusted_or_unavailable_runtime_falls_back_to_offline(self):

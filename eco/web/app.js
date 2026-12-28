@@ -1,4 +1,5 @@
 import {createDictation} from "./dictation.js";
+import {createLocalChecks} from "./local-plans.js";
 import {createReadAloud} from "./speech.js";
 import {createVoiceConversation} from "./voice.js";
 
@@ -29,6 +30,20 @@ const voice = createVoiceConversation($("#voice-controls"), $("#toggle-voice"), 
 });
 const avatarPreview = $("#preview-avatar");
 avatarPreview.onclick = () => voice.open(avatarPreview);
+const checks = createLocalChecks({
+  api, element, notice,
+  conversation: async () => {
+    if (!state.current) await openConversation(null, true);
+    return state.current;
+  },
+  settings: () => run(() => show("system")),
+  refreshAudit: () => run(async () => renderAudit((await api("status")).audit)),
+});
+$("#open-checks").onclick = () => {
+  dictation.close();
+  reading.stop();
+  checks.open();
+};
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -134,16 +149,22 @@ proposeTask.checked = false;
 function selectedModel() {
   return state.providers.find((item) => item.id === select.value);
 }
+function composerBusy() {
+  return Boolean(state.turn || state.finalizingTurn || state.switchingConversation);
+}
 function composerState() {
   const provider = selectedModel();
   const ready = Boolean(provider?.authorized);
-  const busy = Boolean(state.turn || state.finalizingTurn || state.switchingConversation);
+  const busy = composerBusy();
+  const retryButton = $("#retry");
+  if (retryButton) retryButton.disabled = busy;
   proposeTask.disabled = busy || !ready || !state.taskPermission?.enabled || Boolean(state.savingTaskPermission);
   $("#send").disabled = busy || !ready;
   $("#stop").hidden = !state.turn || state.voiceTurn;
   $("#stop").disabled = Boolean(state.turn?.signal.aborted);
   select.disabled = busy || !state.providers.length;
   $("#new-chat").disabled = busy;
+  $("#open-checks").disabled = busy;
   avatarPreview.disabled = busy;
   $("#connect-prompt").hidden = ready;
   $("#connect-prompt button").textContent = provider ? "授权模型请求" : "配置聊天模型";
@@ -391,7 +412,7 @@ function taskProposalCard(proposal, conversation) {
 
 function bubble(message) {
   const node = element("article", undefined, "message " + message.role);
-  const head = element("div", message.role === "user" ? "你" : state.personality?.name || "ECO", "message-head");
+  const head = element("div", message.role === "user" ? "你" : state.personality?.name || "Aveia", "message-head");
   const body = element("p", message.content);
   if (message.content || message.status === undefined) {
     head.append(button("复制", async () => {
@@ -425,6 +446,7 @@ function retry(userId) {
   if (!userId || $("#retry")) return;
   const node = button("重试回答", () => send({retry_id:userId}));
   node.id = "retry";
+  node.disabled = composerBusy();
   $("#chat-feedback").append(node);
 }
 async function refreshChat(id = state.current) {
@@ -437,7 +459,7 @@ async function refreshChat(id = state.current) {
   if (last?.role === "user") retry(last.id);
   else if (last && last.status !== "complete") retry(state.items.findLast((item) => item.role === "user")?.id);
 }
-async function openConversation(id) {
+async function openConversation(id, keepDraft = false) {
   if (state.turn || state.finalizingTurn) { notice("请先停止或等待当前回答。"); return; }
   if (state.switchingConversation) return;
   voice.close();
@@ -455,10 +477,10 @@ async function openConversation(id) {
     state.current = id;
     localStorage.setItem("eco-conversation", id);
     $("#chat-feedback").replaceChildren();
-    if (isNew) $("#chat-input").value = "";
+    if (isNew && !keepDraft) $("#chat-input").value = "";
     await refreshChat(id);
     await listConversations();
-    if (isNew) $("#chat-input").focus();
+    if (isNew && !keepDraft) $("#chat-input").focus();
   } finally {
     state.switchingConversation = false;
     composerState();
@@ -646,7 +668,7 @@ $("#export-memory").onclick = () => run(async () => {
   const url = URL.createObjectURL(await response.blob());
   const link = element("a");
   link.href = url;
-  link.download = "eco-memories.json";
+  link.download = "Aveia-memories.json";
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
@@ -824,7 +846,7 @@ function updateNotificationPermission() {
   }
   if (Notification.permission === "granted") {
     button.hidden = true;
-    status.textContent = "已授权。ECO 服务运行期间，浏览器后台可显示到期提醒。";
+    status.textContent = "已授权。Aveia 服务运行期间，浏览器后台可显示到期提醒。";
     listenForReminderEvents();
   } else if (Notification.permission === "denied") {
     button.hidden = true;
@@ -863,7 +885,7 @@ async function listenForReminderEvents() {
           if (!settings?.enabled || quietHoursActive(state.reminderSettings) || !document.hidden) continue;
           const current = settings.items.find((item) => item.occurrence_id === reminder.occurrence_id);
           if (!current) continue;
-          const notification = new Notification("ECO 待办提醒", {
+          const notification = new Notification("Aveia 待办提醒", {
             body:current.title, tag:"eco-task-" + current.id,
           });
           notification.onclick = () => {
@@ -884,7 +906,7 @@ async function listenForReminderEvents() {
 $("#enable-system-notifications").onclick = () => run(async () => {
   const permission = await Notification.requestPermission();
   updateNotificationPermission();
-  if (permission !== "granted") notice("系统通知未启用；ECO 页面内仍可查看到期提醒。");
+  if (permission !== "granted") notice("系统通知未启用；Aveia 页面内仍可查看到期提醒。");
 });
 updateNotificationPermission();
 
@@ -981,9 +1003,9 @@ function statusInfo(status) {
 async function loadSystem() {
   const form = $("#privacy");
   form.inert = true;
-  const [status, privacy] = await Promise.all([api("status"), api("privacy"), loadTaskPermission()]);
+  const [status, privacy] = await Promise.all([api("status"), api("privacy"), loadTaskPermission(), checks.loadPermission()]);
   statusInfo(status);
-  $("#system-info").replaceChildren(element("h3", "ECO " + status.version),
+  $("#system-info").replaceChildren(element("h3", "Aveia " + status.version),
     element("p", "本地服务在线 · " + status.active_conversations + " 个会话正在生成"),
     element("p", "数据目录：" + status.data_directory));
   fillForm(form, privacy);
@@ -1005,12 +1027,29 @@ function renderAudit(audit) {
     "tool.task_proposed":"收到待办提议", "tool.task_created":"确认并创建待办",
     "tool.task_rejected":"拒绝待办提议", "tool.proposal_blocked":"拦截无效工具提议",
     "tool.task_permission_enabled":"开启待办提议权限", "tool.task_permission_disabled":"关闭待办提议权限",
+    "tool.task_revoked":"已撤销单条待办提议",
     "tool.task_proposals_revoked":"撤销待审批提议", "tool.task_expired":"待办提议过期",
     "tool.decision_failed":"待办审批失败", "tool.proposal_timeout":"待办提议请求超时",
     "tool.proposal_stopped":"待办提议请求停止",
+    "tool.checks.enabled":"开启本机核验", "tool.checks.disabled":"关闭本机核验",
+    "tool.checks.denied":"核验权限无效", "tool.checks.invalid":"无法解析核验指令",
+    "tool.checks.blocked_credential":"凭证检查未通过", "tool.plan.awaiting_confirmation":"核验计划待确认",
+    "tool.plan.confirmed":"已确认核验计划", "tool.plan.delivered":"已交付核验结果",
+    "tool.plan.rejected":"已拒绝核验计划", "tool.plan.expired":"核验计划过期",
+    "tool.plan.revoked":"已撤销核验计划", "tool.plan.audit_failed":"核验审计失败",
+    "tool.plan.failed":"核验读取失败", "tool.plan.verify_failed":"文件不符合条件",
+    "tool.plan.denied":"核验授权不足", "tool.plan.blocked_credential":"拦截含凭证的核验",
   };
-  records("#audit", audit.map((item) =>
-    element("li", new Date(item.created_at).toLocaleString() + " · " + (names[item.event] || item.event))), "还没有操作记录。");
+  const outcomes = {
+    read_authorized:"已授权读取", verified:"核验通过", skipped:"未执行", failed:"读取失败",
+    verify_failed:"不符合条件", denied:"授权不足", revoked:"已撤销", blocked_credential:"凭证检查未通过",
+  };
+  records("#audit", audit.map((item) => {
+    const step = item.event.match(/^tool\.plan\.(\d+)\.read_local_file\.(?:1\.)?(\w+)$/);
+    const label = step && outcomes[step[2]] ? `第 ${step[1]} 步 · ${outcomes[step[2]]}` : names[item.event] || item.event;
+    const ref = item.proposal_id?.startsWith("read-") ? " · " + item.proposal_id.slice(5, 13) : "";
+    return element("li", new Date(item.created_at).toLocaleString() + " · " + label + ref);
+  }), "还没有操作记录。");
 }
 $("#privacy").onsubmit = (event) => {
   event.preventDefault();

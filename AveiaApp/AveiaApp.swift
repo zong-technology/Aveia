@@ -451,48 +451,36 @@ enum Feature: String, CaseIterable, Identifiable {
 struct ArthurHome: View {
     @AppStorage("offline.v1") private var archive = Data()
     @State private var selected: Feature?
-
     var body: some View {
         NavigationStack {
-            List(Feature.allCases) { feature in
-                Button { selected = feature } label: {
-                    HStack {
-                        Text(feature.rawValue).foregroundColor(.primary)
-                        Spacer()
-                        Text(feature.screen.rawValue).font(.caption).foregroundColor(.secondary)
-                        Image(systemName: "chevron.right").font(.caption)
-                    }
+            ZStack {
+                LinearGradient(colors:[Color(red:0.01,green:0.03,blue:0.10),Color(red:0.02,green:0.12,blue:0.22),Color.black],startPoint:.top,endPoint:.bottom).ignoresSafeArea()
+                ScrollView {
+                    VStack(spacing:18) {
+                        HStack { VStack(alignment:.leading){Text("Aveia").font(.largeTitle.bold()).foregroundColor(.white);Text("全息智能中枢").font(.caption).foregroundColor(.cyan)}; Spacer(); Image(systemName:"sparkles").foregroundColor(.cyan).font(.title2) }
+                        Hologram(busy:false,online:false,avatar:"sparkles",flat:false)
+                            .background(RoundedRectangle(cornerRadius:28).fill(.white.opacity(0.06)).overlay(RoundedRectangle(cornerRadius:28).stroke(.cyan.opacity(0.35))))
+                        Button{selected = .hologram} label:{HStack{Image(systemName:"waveform");Text("开始全息对话").bold();Spacer();Image(systemName:"arrow.right")}.padding().foregroundColor(.black).background(Capsule().fill(.cyan))}
+                        LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible()),GridItem(.flexible())],spacing:12){
+                            ForEach(Feature.allCases){feature in
+                                Button{selected=feature} label:{VStack(spacing:8){Image(systemName:"circle.hexagongrid.fill").foregroundColor(.cyan);Text(feature.rawValue).font(.caption).foregroundColor(.white).multilineTextAlignment(.center)}.frame(maxWidth:.infinity,minHeight:86).background(RoundedRectangle(cornerRadius:20).fill(.white.opacity(0.07)).overlay(RoundedRectangle(cornerRadius:20).stroke(.cyan.opacity(0.22))))}
+                            }
+                        }
+                    }.padding()
                 }
             }
-            .navigationTitle("Arthur")
+            .navigationBarHidden(true)
             .sheet(item: $selected) { feature in
                 switch feature.screen {
-                case .conversation, .prototype:
-                    Dashboard(mode: feature)
-                case .preferences, .gateway:
-                    Settings(section: feature) { archive = Data() }
-                case .documents:
-                    LocalFiles()
-                case .diagnostics, .glossary, .permissions:
-                    LocalAssistant(feature: feature)
-                case .status:
-                    DeviceStatus()
-                case .organizer:
-                    Organizer(feature: feature)
-                case .manifest:
-                    FileManifest()
+                case .conversation, .prototype: Dashboard(mode: feature)
+                case .preferences, .gateway: Settings(section: feature) { archive = Data() }
+                case .documents: LocalFiles()
+                case .diagnostics, .glossary, .permissions: LocalAssistant(feature: feature)
+                case .status: DeviceStatus()
+                case .organizer: Organizer(feature: feature)
+                case .manifest: FileManifest()
                 case .inactive:
-                    NavigationStack {
-                        Group {
-                            if feature == .widgets {
-                                Text("小组件未启用。此版本未嵌入扩展，无法添加到主屏幕。")
-                            } else {
-                                PushPanel()
-                            }
-                        }.padding().foregroundColor(.secondary)
-                            .navigationTitle(feature.rawValue)
-                            .toolbar { Button("返回") { selected = nil } }
-                    }
+                    NavigationStack { Group { if feature == .widgets { Text("小组件未启用。此版本未嵌入扩展，无法添加到主屏幕。") } else { PushPanel() } }.padding().foregroundColor(.secondary).navigationTitle(feature.rawValue).toolbar { Button("返回") { selected = nil } } }
                 }
             }
         }

@@ -1,0 +1,22 @@
+name: Aveia unsigned iPhone IPA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  unsigned-ipa:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build unsigned arm64 iPhoneOS IPA
+        run: |
+          mkdir -p dist
+          bash tools/build-unsigned-ipa.sh "$PWD/dist/Aveia-unsigned.ipa"
+          cd dist && shasum -a 256 Aveia-unsigned.ipa > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aveia-unsigned-iphone-ipa
+          retention-days: 7
+          path: dist/
+          if-no-files-found: error

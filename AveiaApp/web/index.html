@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#10131a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Aveia">
+<title>Aveia · iPhone PWA 壳</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header><div class="mark">✦</div><div><h1>Aveia</h1><p>个人 AI 智能管家 · iPhone 入口</p></div></header>
+  <p class="badge">PWA 壳 / 演示版 — 非完整产品。完整 /mobile/ 授权 PWA 资产尚未落盘（见 IPHONE-INSTALL.md）。</p>
+  <section class="card">
+    <h2>网关连接</h2>
+    <label>Aveia Cloud 网关地址（HTTPS）
+      <input id="gateway" type="url" inputmode="url" placeholder="https://your-gateway.example.com" autocomplete="off">
+    </label>
+    <button id="save">保存地址</button>
+    <button id="check" class="secondary">检测网关健康状态</button>
+    <p id="status" role="status">未配置网关。部署 Aveia Cloud 并接入 /mobile/ 路由后，在此填入实际 HTTPS 地址。</p>
+  </section>
+  <section class="card">
+    <h2>设备授权</h2>
+    <p>完整版流程：登录网关 → 输入家庭主机 8 位配对码 → 核对授权 → 批准配对 → 查看节点在线状态 / 吊销。本壳不提交任何凭据、不执行配对，避免误批。</p>
+    <button disabled>登录与配对（待完整版接入）</button>
+  </section>
+  <section class="card">
+    <h2>状态</h2>
+    <ul>
+      <li>证据等级：模拟（Linux Chromium 240/240，见 report3-aveia-ios.md）</li>
+      <li>真机 Safari / 原生签名 / TestFlight：BLOCKED</li>
+      <li>离线：仅缓存本壳公开界面，无离线审批或写入</li>
+    </ul>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

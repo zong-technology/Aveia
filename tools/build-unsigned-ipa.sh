@@ -13,7 +13,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/aveia-ipa.XXXXXX")"
 APP="$WORK/Payload/Aveia.app"
 mkdir -p "$APP/web" "$(dirname "$OUTPUT")"
 # Compile the Swift shell for real devices (arm64, iOS 17+), no signing.
-xcrun --sdk iphoneos swiftc -O \
+xcrun --sdk iphoneos swiftc -O -parse-as-library \
   -target arm64-apple-ios16.0 \
   -sdk "$SDK" \
   -framework SwiftUI -framework WebKit -framework UIKit \

@@ -1,6 +1,8 @@
 name: Aveia unsigned iPhone IPA
 on:
   workflow_dispatch:
+  push:
+    branches: [ci/aveia-ios-ipa]
 permissions:
   contents: read
 jobs:
